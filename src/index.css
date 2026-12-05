@@ -131,6 +131,9 @@ h2 {
   margin-top: 4px;
 }
 
+/* Desktop (default): the old layout — controls on the left,
+   pattern on the right, shopping list inside the stage below
+   the pattern. Mobile overrides this below. */
 .layout {
   display: grid;
   grid-template-columns: minmax(280px, 340px) 1fr;
@@ -533,20 +536,37 @@ tfoot td {
     grid-template-columns: 1fr;
   }
 
-  /* Mobile: the pattern (stage) comes right after the upload panel,
-     so customers see their picture without scrolling past all the
-     controls. The controls move below the pattern. */
+  /* Mobile only: picture → adjustments → shopping list.
+     The list lives inside .stage in the code (so desktop stays
+     as before), so on mobile we make .stage display:contents:
+     its children join .layout as flex items, and we can order
+     the list after the controls. The stage's own panel box
+     disappears on mobile; the pattern figure keeps its own box. */
   .layout {
     display: flex;
     flex-direction: column;
   }
 
   .stage {
+    display: contents;
+  }
+
+  .price-banner,
+  .compare,
+  .export-row {
     order: 1;
   }
 
   .controls {
     order: 2;
+  }
+
+  .list {
+    order: 3;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 24px;
+    padding: 16px;
   }
 
   .brand {

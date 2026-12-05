@@ -123,10 +123,12 @@ export async function downloadPdf(grid: Grid, filename: string) {
   const cols = grid[0]?.length ?? 0;
   const beads = filledCount(grid);
   const usage = [...countBeads(grid).entries()].sort((a, b) => b[1] - a[1]);
-  const { preset, exact } = nearestPreset(cols, rows);
+  const { price, exact, calculated } = nearestPreset(cols, rows);
   const priceNote = exact
-    ? formatMoney(preset.price)
-    : `${formatMoney(preset.price)} (closest size — confirm in store)`;
+    ? formatMoney(price)
+    : calculated
+      ? `${formatMoney(price)} (calculated by area)`
+      : `${formatMoney(price)} (closest size — confirm in store)`;
 
   const pdf = new jsPDF({ orientation: cols > rows ? "landscape" : "portrait", unit: "mm", format: "a4" });
   const pageW = pdf.internal.pageSize.getWidth();

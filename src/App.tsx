@@ -214,7 +214,7 @@ export default function App() {
       (u) => `${u.code}\t${u.n}\t${u.pct.toFixed(1)}%\tbuy ${u.extra}`,
     );
     lines.push(
-      `TOTAL\t${usage.length} colors\t${beads} beads\t${formatMoney(price.preset.price)}${price.exact ? "" : " (closest size — confirm in store)"}`,
+      `TOTAL\t${usage.length} colors\t${beads} beads\t${formatMoney(price.price)}${price.exact ? "" : price.calculated ? " (calculated by area)" : " (closest size — confirm in store)"}`,
     );
     return lines.join("\n");
   }, [usage, beads, grid, price]);
@@ -329,10 +329,14 @@ export default function App() {
             </div>
             <div>
               <span>Price</span>
-              <b>{formatMoney(price.preset.price)}</b>
+              <b>{formatMoney(price.price)}</b>
             </div>
             {!price.exact && (
-              <p className="note">Closest kit price — confirm in store.</p>
+              <p className="note">
+                {price.calculated
+                  ? "Bigger than 45×45 — priced by area at the 45×45 rate."
+                  : "Closest kit price — confirm in store."}
+              </p>
             )}
           </div>
 
@@ -449,8 +453,10 @@ export default function App() {
               {width}×{height} beads · {formatCm(beadsToCm(width))} × {formatCm(beadsToCm(height))}
             </span>
             <strong>
-              {formatMoney(price.preset.price)}
-              {!price.exact && <em> closest size — confirm in store</em>}
+              {formatMoney(price.price)}
+              {!price.exact && (
+                <em>{price.calculated ? " calculated by area" : " closest size — confirm in store"}</em>
+              )}
             </strong>
             {busy && <span className="busy">Converting…</span>}
           </div>
@@ -529,6 +535,7 @@ export default function App() {
             >
               Download PDF chart
             </button>
+
           </div>
 
           <section className="list">
@@ -585,8 +592,8 @@ export default function App() {
                       </td>
                       <td>{beads}</td>
                       <td colSpan={2}>
-                        {formatMoney(price.preset.price)}
-                        {!price.exact && " · confirm in store"}
+                        {formatMoney(price.price)}
+                        {!price.exact && (price.calculated ? " · calculated by area" : " · confirm in store")}
                       </td>
                     </tr>
                   </tfoot>
@@ -594,8 +601,10 @@ export default function App() {
               </div>
             )}
           </section>
+
         </main>
       </section>
+
 
       {/* Full-screen enlarged pattern: codes stay big enough to read
           on a phone. It does NOT shrink to fit the screen — it scrolls
