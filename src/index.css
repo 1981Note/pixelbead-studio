@@ -326,14 +326,21 @@ button:disabled {
 
 .compare {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
+}
+
+/* When "Show original" is off, the pattern takes the full width. */
+.compare-single {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .compare figure {
   margin: 0;
   padding: 10px;
   min-height: 240px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 figcaption {
@@ -369,6 +376,7 @@ figcaption {
 .grid-scroll {
   overflow: auto;
   max-height: 70vh;
+  width: 100%;
   background: repeating-conic-gradient(#efeae0 0 25%, #f7f3ea 0 50%) 0 0 / 16px 16px;
   border-radius: 8px;
 }
@@ -376,6 +384,11 @@ figcaption {
 .pixel-canvas {
   display: block;
   touch-action: none;
+  /* Responsive safety net: never wider than its figure.
+     The canvas keeps its real pixel size inside, the browser
+     just scales the display down, so it stays sharp. */
+  max-width: 100%;
+  height: auto;
 }
 
 .pixel-canvas.tool-erase {

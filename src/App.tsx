@@ -29,6 +29,8 @@ type Tool = "paint" | "erase" | "pick-bg";
 
 export default function App() {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
+  const [imageSrc, setImageSrc] = useState<string | null>(null);
+  const [showOriginal, setShowOriginal] = useState(false);
   const [width, setWidth] = useState(25);
   const [height, setHeight] = useState(25);
   const [lockRatio, setLockRatio] = useState(true);
@@ -96,6 +98,7 @@ export default function App() {
     const img = await loadImageFile(file);
     ratioRef.current = img.naturalWidth / img.naturalHeight;
     setImage(img);
+    setImageSrc(img.src);
     let w = width;
     let h = height;
     if (lockRatio) {
@@ -110,6 +113,7 @@ export default function App() {
     await waitForImage(img);
     ratioRef.current = 1;
     setImage(img);
+    setImageSrc(img.src);
     setWidth(25);
     setHeight(25);
     await runProcess(img, 25, 25);
@@ -443,6 +447,10 @@ export default function App() {
 
           <h2>View</h2>
           <label className="switch">
+            <input type="checkbox" checked={showOriginal} onChange={(e) => setShowOriginal(e.target.checked)} />
+            Show original (compare with pattern)
+          </label>
+          <label className="switch">
             <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} />
             Grid lines
           </label>
@@ -469,7 +477,8 @@ export default function App() {
             {busy && <span className="busy">Converting…</span>}
           </div>
 
-          <div className="compare">
+          <div className={showOriginal ? "compare" : "compare compare-single"}>
+            {showOriginal && (
             <figure>
               <figcaption>Original</figcaption>
               {image ? (
@@ -485,12 +494,13 @@ export default function App() {
                     setRemoveBg(true);
                   }}
                 >
-                  <img src={image.src} alt="Original upload" />
+                  <img src={imageSrc ?? image.src} alt="Original upload" />
                 </button>
               ) : (
                 <div className="empty">Upload a photo to start</div>
               )}
             </figure>
+            )}
             <figure>
               <figcaption>Bead pattern</figcaption>
               {grid ? (

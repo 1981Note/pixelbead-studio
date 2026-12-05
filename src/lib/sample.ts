@@ -65,18 +65,24 @@ export function makeSampleImage(): HTMLImageElement {
 }
 
 export function loadImageFile(file: File): Promise<HTMLImageElement> {
+  // Fix for the broken ORIGINAL preview:
+  // The old version used URL.createObjectURL() and then called
+  // URL.revokeObjectURL() in onload. After that, image.src is a
+  // revoked blob: URL. React re-renders later (busy / grid changes),
+  // the browser tries to load that revoked URL again and shows a
+  // broken-image icon. A data: URL never gets revoked, so the
+  // <img src={image.src}> in App.tsx keeps working on every render.
+  // The image element itself is still used for canvas processing.
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(img);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("Could not read that image"));
+      img.src = String(reader.result);
     };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("Could not read that image"));
-    };
-    img.src = url;
+    reader.onerror = () => reject(new Error("Could not read that image"));
+    reader.readAsDataURL(file);
   });
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { contrastText, getPrepared } from "../lib/color";
 import type { Grid } from "../lib/process";
 
@@ -27,7 +27,31 @@ export function PixelGrid({
   const wrapRef = useRef<HTMLDivElement>(null);
   const rows = grid.length;
   const cols = grid[0]?.length ?? 0;
-  const cell = Math.round(14 * zoom);
+  // Responsive fix: the old code always used cell = 14 * zoom.
+  // At 45x45 with zoom 1.4 that is 45 * 20 = 900px wide, wider than
+  // the ~400px column it sits in, so it overflowed and looked huge.
+  // Now we measure the real container width and shrink the cell
+  // so the whole pattern always fits. Zoom still works, it just
+  // cannot grow past the container. Minimum 6px per cell so codes
+  // stay usable on small screens.
+  const [wrapWidth, setWrapWidth] = useState(0);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      setWrapWidth(entries[0].contentRect.width);
+    });
+    ro.observe(el);
+    setWrapWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const desiredCell = Math.round(14 * zoom);
+  const labelBase = showCoords ? 20 : 0;
+  const maxCell =
+    wrapWidth > 0 && cols > 0
+      ? Math.max(6, Math.floor((wrapWidth - labelBase) / cols))
+      : desiredCell;
+  const cell = Math.min(desiredCell, maxCell);
   const label = showCoords ? Math.max(16, Math.round(cell * 0.72)) : 0;
 
   useEffect(() => {
@@ -40,6 +64,12 @@ export function PixelGrid({
     canvas.height = Math.round(h * dpr);
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
+    // Second safety net: even if the JS width is a little too big,
+    // CSS shrinks the canvas to its container (height scales with it).
+    // cellFromEvent() already converts clicks using getBoundingClientRect(),
+    // so tapping / painting still lands on the right cell after shrinking.
+    canvas.style.maxWidth = "100%";
+    canvas.style.height = "auto";
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -109,7 +139,7 @@ export function PixelGrid({
         cell - 2,
       );
     }
-  }, [grid, zoom, showGrid, showCoords, showCodes, selected, cell, label, rows, cols]);
+  }, [grid, zoom, showGrid, showCoords, showCodes, selected, cell, label, rows, cols, wrapWidth]);
 
   function cellFromEvent(e: PointerEvent<HTMLCanvasElement>) {
     const canvas = canvasRef.current;
