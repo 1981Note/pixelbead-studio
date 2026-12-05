@@ -135,7 +135,7 @@ export async function downloadPdf(grid: Grid, filename: string) {
 
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(14);
-  pdf.text("PixelBead Studio  ·  Yolo Halifax", margin, 12);
+  pdf.text("PixelBead Studio  ·  YOLO Halifax", margin, 12);
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(9);
   pdf.text(

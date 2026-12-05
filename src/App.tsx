@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { PixelGrid } from "./components/PixelGrid";
 import { MARD_COLORS } from "./data/mardColors";
-import { contrastText, getPrepared, rgbToHex, type RGB } from "./lib/color";
+import { contrastText, getPrepared } from "./lib/color";
 import { downloadPdf, downloadPng } from "./lib/export";
 import {
   BEAD_MM,
@@ -15,17 +15,15 @@ import {
   beadsToCm,
 } from "./lib/pricing";
 import {
-  clearNearColor,
   cloneGrid,
   countBeads,
   filledCount,
   processImage,
-  sampleRgbFromImage,
   type Grid,
 } from "./lib/process";
 import { loadImageFile, makeSampleImage, waitForImage } from "./lib/sample";
 
-type Tool = "paint" | "erase" | "pick-bg";
+type Tool = "paint" | "erase";
 
 export default function App() {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
@@ -37,11 +35,12 @@ export default function App() {
   const [denoise, setDenoise] = useState(true);
   const [simplify, setSimplify] = useState(55);
   const [maxColors, setMaxColors] = useState(24);
-  const [removeBg, setRemoveBg] = useState(false);
-  const [bgRgb, setBgRgb] = useState<RGB | null>(null);
-  const [tolerance, setTolerance] = useState(18);
   const [baseGrid, setBaseGrid] = useState<Grid | null>(null);
   const [edits, setEdits] = useState<Record<string, string | null>>({});
+  // Undo history: one entry = the whole edits map before one stroke.
+  // A drag stroke pushes only once (on pointer-down), so one Undo
+  // takes back a whole stroke, not just one cell.
+  const [history, setHistory] = useState<Record<string, string | null>[]>([]);
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState(1.4);
   const [showGrid, setShowGrid] = useState(true);
@@ -75,6 +74,7 @@ export default function App() {
         });
         setBaseGrid(next);
         setEdits({});
+        setHistory([]);
         setSelected(null);
       } finally {
         setBusy(false);
@@ -85,14 +85,13 @@ export default function App() {
 
   const grid = useMemo(() => {
     if (!baseGrid) return null;
-    const next =
-      removeBg && bgRgb ? clearNearColor(baseGrid, bgRgb, tolerance) : cloneGrid(baseGrid);
+    const next = cloneGrid(baseGrid);
     for (const [key, value] of Object.entries(edits)) {
       const [x, y] = key.split(",").map(Number);
       if (next[y] && x >= 0 && x < next[y].length) next[y][x] = value;
     }
     return next;
-  }, [baseGrid, removeBg, bgRgb, tolerance, edits]);
+  }, [baseGrid, edits]);
 
   async function applyFile(file: File) {
     const img = await loadImageFile(file);
@@ -149,24 +148,32 @@ export default function App() {
     if (image) void runProcess(image, size, size);
   }
 
+  // One edit = one cell change. dragging=false means a new stroke
+  // just started, so save the edits map first; dragging=true means
+  // the same stroke is continuing, so don't save again.
+  function applyEdit(key: string, value: string | null, dragging: boolean) {
+    if (!dragging) {
+      setHistory((h) => [...h.slice(-49), edits]);
+    }
+    setEdits((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function undo() {
+    if (!history.length) return;
+    const last = history[history.length - 1];
+    setHistory(history.slice(0, -1));
+    setEdits(last);
+  }
+
   function onCell(x: number, y: number, dragging: boolean) {
     if (!grid) return;
-    if (tool === "pick-bg") {
-      const code = grid[y][x];
-      if (code) {
-        const c = getPrepared(code);
-        if (c) setBgRgb(c.rgb);
-      }
-      setRemoveBg(true);
-      return;
-    }
     if (!dragging) setSelected({ x, y });
     if (tool === "erase") {
-      setEdits((prev) => ({ ...prev, [`${x},${y}`]: null }));
+      applyEdit(`${x},${y}`, null, dragging);
       return;
     }
     if (tool === "paint") {
-      setEdits((prev) => ({ ...prev, [`${x},${y}`]: paintCode }));
+      applyEdit(`${x},${y}`, paintCode, dragging);
     }
   }
 
@@ -211,7 +218,7 @@ export default function App() {
           <h1>PixelBead Studio</h1>
         </div>
         <div className="brand">
-          <strong>Yolo</strong>
+          <strong>YOLO</strong>
           <span>handmade beads</span>
         </div>
       </header>
@@ -349,54 +356,22 @@ export default function App() {
             onCommit={(v) => image && void runProcess(image, width, height, { maxColors: v })}
           />
 
-          <h2>Subject & background</h2>
-          <div className="seg">
-            <button
-              type="button"
-              className={!removeBg ? "on" : ""}
-              onClick={() => setRemoveBg(false)}
-            >
-              Keep background
-            </button>
-            <button
-              type="button"
-              className={removeBg ? "on" : ""}
-              onClick={() => {
-                setRemoveBg(true);
-                setTool("pick-bg");
-              }}
-            >
-              Remove background
-            </button>
-          </div>
           <p className="hint">
             Empty cells are not beads. Total beads can be less than width × height.
           </p>
-          {removeBg && (
-            <>
-              <p className="hint">Tap the background on the original or on a bead cell, then tune tolerance.</p>
-              <div className="picked">
-                <i style={{ background: bgRgb ? rgbToHex(bgRgb.r, bgRgb.g, bgRgb.b) : "#ddd" }} />
-                {bgRgb ? rgbToHex(bgRgb.r, bgRgb.g, bgRgb.b) : "No color picked yet"}
-              </div>
-              <Range
-                label={`Tolerance ${tolerance}`}
-                min={0}
-                max={80}
-                value={tolerance}
-                onChange={setTolerance}
-              />
-            </>
-          )}
 
           <h2>Edit tools</h2>
           <div className="seg">
-            {(["paint", "erase", "pick-bg"] as const).map((t) => (
+            {(["paint", "erase"] as const).map((t) => (
               <button key={t} type="button" className={tool === t ? "on" : ""} onClick={() => setTool(t)}>
-                {t === "paint" ? "Paint" : t === "erase" ? "Erase" : "Pick bg"}
+                {t === "paint" ? "Paint" : "Erase"}
               </button>
             ))}
+            <button type="button" disabled={history.length === 0} onClick={undo}>
+              Undo
+            </button>
           </div>
+          <p className="hint">Paint is the default tool. Undo takes back one stroke.</p>
           {selected && grid && (
             <p className="hint">
               Cell {selected.x + 1}, {selected.y + 1}: {selectedCode ?? "empty"}
@@ -419,10 +394,7 @@ export default function App() {
                   setPaintCode(c.code);
                   setTool("paint");
                   if (selected) {
-                    setEdits((prev) => ({
-                      ...prev,
-                      [`${selected.x},${selected.y}`]: c.code,
-                    }));
+                    applyEdit(`${selected.x},${selected.y}`, c.code, false);
                   }
                 }}
                 title={c.code}
@@ -436,10 +408,7 @@ export default function App() {
             className="ghost"
             onClick={() => {
               if (!selected) return;
-              setEdits((prev) => ({
-                ...prev,
-                [`${selected.x},${selected.y}`]: null,
-              }));
+              applyEdit(`${selected.x},${selected.y}`, null, false);
             }}
           >
             Clear selected cell
@@ -482,20 +451,9 @@ export default function App() {
             <figure>
               <figcaption>Original</figcaption>
               {image ? (
-                <button
-                  type="button"
-                  className="orig"
-                  onClick={(e) => {
-                    if (!removeBg && tool !== "pick-bg") return;
-                    const rect = (e.target as HTMLElement).getBoundingClientRect();
-                    const nx = (e.clientX - rect.left) / rect.width;
-                    const ny = (e.clientY - rect.top) / rect.height;
-                    setBgRgb(sampleRgbFromImage(image, nx, ny));
-                    setRemoveBg(true);
-                  }}
-                >
+                <div className="orig">
                   <img src={imageSrc ?? image.src} alt="Original upload" />
-                </button>
+                </div>
               ) : (
                 <div className="empty">Upload a photo to start</div>
               )}

@@ -9,7 +9,7 @@ type Props = {
   showCoords: boolean;
   showCodes: boolean;
   selected: { x: number; y: number } | null;
-  tool: "paint" | "erase" | "pick-bg";
+  tool: "paint" | "erase";
   onCell: (x: number, y: number, dragging: boolean) => void;
 };
 
