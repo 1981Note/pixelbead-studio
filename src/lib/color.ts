@@ -60,6 +60,64 @@ export function labDistance(a: Lab, b: Lab): number {
   return dL * dL + da * da + db * db;
 }
 
+// CIEDE2000: much closer to how eyes actually see a colour gap
+// than plain Lab distance, especially for pinks, reds and skin tones.
+// Returns a Delta E value (0 = identical, ~2 = just noticeable).
+export function ciede2000(a: Lab, b: Lab): number {
+  const L1 = a.L;
+  const a1 = a.a;
+  const b1 = a.b;
+  const L2 = b.L;
+  const a2 = b.a;
+  const b2 = b.b;
+  const kL = 1;
+  const kC = 1;
+  const kH = 1;
+  const C1 = Math.sqrt(a1 * a1 + b1 * b1);
+  const C2 = Math.sqrt(a2 * a2 + b2 * b2);
+  const Cbar = (C1 + C2) / 2;
+  const G = 0.5 * (1 - Math.sqrt(Math.pow(Cbar, 7) / (Math.pow(Cbar, 7) + Math.pow(25, 7))));
+  const a1p = a1 * (1 + G);
+  const a2p = a2 * (1 + G);
+  const C1p = Math.sqrt(a1p * a1p + b1 * b1);
+  const C2p = Math.sqrt(a2p * a2p + b2 * b2);
+  const h1p = C1p === 0 ? 0 : (Math.atan2(b1, a1p) * 180) / Math.PI + (Math.atan2(b1, a1p) < 0 ? 360 : 0);
+  const h2p = C2p === 0 ? 0 : (Math.atan2(b2, a2p) * 180) / Math.PI + (Math.atan2(b2, a2p) < 0 ? 360 : 0);
+  const dLp = L2 - L1;
+  const dCp = C2p - C1p;
+  let dhp = 0;
+  if (C1p * C2p !== 0) {
+    dhp = h2p - h1p;
+    if (dhp > 180) dhp -= 360;
+    else if (dhp < -180) dhp += 360;
+  }
+  const dHp = 2 * Math.sqrt(C1p * C2p) * Math.sin((dhp * Math.PI) / 360);
+  const Lbarp = (L1 + L2) / 2;
+  const Cbarp = (C1p + C2p) / 2;
+  let hbarp = h1p + h2p;
+  if (C1p * C2p !== 0) {
+    if (Math.abs(h1p - h2p) <= 180) hbarp = (h1p + h2p) / 2;
+    else if (h1p + h2p < 360) hbarp = (h1p + h2p + 360) / 2;
+    else hbarp = (h1p + h2p - 360) / 2;
+  }
+  const T =
+    1 -
+    0.17 * Math.cos(((hbarp - 30) * Math.PI) / 180) +
+    0.24 * Math.cos((2 * hbarp * Math.PI) / 180) +
+    0.32 * Math.cos(((3 * hbarp + 6) * Math.PI) / 180) -
+    0.20 * Math.cos(((4 * hbarp - 63) * Math.PI) / 180);
+  const dTheta = 30 * Math.exp(-Math.pow((hbarp - 275) / 25, 2));
+  const Rc = 2 * Math.sqrt(Math.pow(Cbarp, 7) / (Math.pow(Cbarp, 7) + Math.pow(25, 7)));
+  const Sl = 1 + (0.015 * Math.pow(Lbarp - 50, 2)) / Math.sqrt(20 + Math.pow(Lbarp - 50, 2));
+  const Sc = 1 + 0.045 * Cbarp;
+  const Sh = 1 + 0.015 * Cbarp * T;
+  const Rt = -Math.sin((2 * dTheta * Math.PI) / 180) * Rc;
+  const dL = dLp / (kL * Sl);
+  const dC = dCp / (kC * Sc);
+  const dH = dHp / (kH * Sh);
+  return Math.sqrt(dL * dL + dC * dC + dH * dH + Rt * dC * dH);
+}
+
 export function relativeLuminance(rgb: RGB): number {
   const r = srgbToLinear(rgb.r);
   const g = srgbToLinear(rgb.g);
@@ -83,7 +141,9 @@ export function nearestMard(rgb: RGB): PreparedColor {
   let best = PREPARED_MARD[0];
   let bestD = Infinity;
   for (const color of PREPARED_MARD) {
-    const d = labDistance(lab, color.lab);
+    // CIEDE2000 instead of plain Lab distance: pinks, reds and
+    // skin tones match much closer to what the eye actually sees.
+    const d = ciede2000(lab, color.lab);
     if (d < bestD) {
       bestD = d;
       best = color;

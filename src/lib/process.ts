@@ -1,4 +1,5 @@
 import {
+  ciede2000,
   labDistance,
   nearestMard,
   PREPARED_MARD,
@@ -150,7 +151,10 @@ function stylize(src: ImageData, simplify: number): ImageData {
   const t = clamp(simplify, 0, 100) / 100;
   const satBoost = 1 + 0.55 * t;
   const contrast = 1 + 0.45 * t;
-  const levels = Math.round(24 - t * 16);
+  // Gentler posterize than before: at low simplify (the new default
+  // ~20) we keep ~29 levels instead of ~15, so close shades like
+  // pale pink / beige / skin don't collapse into one colour.
+  const levels = Math.round(32 - t * 16);
   const step = 255 / Math.max(2, levels);
   const { data, width, height } = src;
   const out = new ImageData(width, height);
@@ -177,6 +181,25 @@ function stylize(src: ImageData, simplify: number): ImageData {
     dst[i + 1] = poster(g);
     dst[i + 2] = poster(b);
     dst[i + 3] = a;
+  }
+  return out;
+}
+
+// Unsharp mask: the "myopia" fix. Take the blurred version, subtract
+// it from the original, and add the difference back — edges get
+// crisper without changing flat areas much. Amount 0.6 is a middle
+// ground: visible, but not crunchy / halo-y.
+function sharpen(src: ImageData, amount = 0.6): ImageData {
+  const blurred = boxBlur(src);
+  const out = new ImageData(src.width, src.height);
+  const s = src.data;
+  const b = blurred.data;
+  const d = out.data;
+  for (let i = 0; i < s.length; i += 4) {
+    d[i] = clamp(s[i] + amount * (s[i] - b[i]), 0, 255);
+    d[i + 1] = clamp(s[i + 1] + amount * (s[i + 1] - b[i + 1]), 0, 255);
+    d[i + 2] = clamp(s[i + 2] + amount * (s[i + 2] - b[i + 2]), 0, 255);
+    d[i + 3] = s[i + 3];
   }
   return out;
 }
@@ -216,27 +239,42 @@ function averageCells(
     for (let x = 0; x < cols; x++) {
       const x0 = Math.floor((x * width) / cols);
       const x1 = Math.floor(((x + 1) * width) / cols);
-      let r = 0,
-        g = 0,
-        b = 0,
-        a = 0,
-        n = 0;
+      // Dominant colour, not a plain average: group the cell's pixels
+      // into coarse buckets (16 steps per channel), take the biggest
+      // bucket, and average only those pixels. A small red dot, an
+      // eye, or a blush patch keeps its own colour instead of being
+      // averaged into a muddy pink-grey that no bead actually is.
+      // One bead can only be one colour anyway, so the dominant
+      // colour is the honest choice for that bead.
+      const buckets = new Map<string, { r: number; g: number; b: number; a: number; n: number }>();
+      let totalA = 0;
       for (let yy = y0; yy < Math.max(y1, y0 + 1); yy++) {
         for (let xx = x0; xx < Math.max(x1, x0 + 1); xx++) {
           const i = (yy * width + xx) * 4;
           const alpha = data[i + 3];
-          a += alpha;
           const w = alpha / 255;
-          r += data[i] * w;
-          g += data[i + 1] * w;
-          b += data[i + 2] * w;
-          n += w;
+          totalA += alpha;
+          const key = `${data[i] >> 4},${data[i + 1] >> 4},${data[i + 2] >> 4}`;
+          const bkt = buckets.get(key) ?? { r: 0, g: 0, b: 0, a: 0, n: 0 };
+          bkt.r += data[i] * w;
+          bkt.g += data[i + 1] * w;
+          bkt.b += data[i + 2] * w;
+          bkt.a += alpha;
+          bkt.n += w;
+          buckets.set(key, bkt);
         }
+      }
+      let best = null as { r: number; g: number; b: number; a: number; n: number } | null;
+      for (const bkt of buckets.values()) {
+        if (!best || bkt.n > best.n) best = bkt;
       }
       const count = Math.max(1, (Math.max(y1, y0 + 1) - y0) * (Math.max(x1, x0 + 1) - x0));
       row.push({
-        rgb: n > 0.15 ? { r: r / n, g: g / n, b: b / n } : { r: 255, g: 255, b: 255 },
-        alpha: a / count / 255,
+        rgb:
+          best && best.n > 0.15
+            ? { r: best.r / best.n, g: best.g / best.n, b: best.b / best.n }
+            : { r: 255, g: 255, b: 255 },
+        alpha: totalA / count / 255,
       });
     }
     cells.push(row);
@@ -277,7 +315,7 @@ function reducePalette(grid: Grid, maxColors: number): Grid {
       if (code === rarest) continue;
       const to = PREPARED_MARD.find((c) => c.code === code);
       if (!to) continue;
-      const d = labDistance(from.lab, to.lab);
+      const d = ciede2000(from.lab, to.lab);
       if (d < bestD) {
         bestD = d;
         nearest = to;
@@ -306,12 +344,18 @@ export function processImage(
   if (!ctx) throw new Error("Canvas unsupported");
   let data = ctx.getImageData(0, 0, workW, workH);
 
+  // Denoise used to be median + box blur together — that second blur
+  // is a big part of the "myopia" look. Now denoise is median only
+  // (it removes speckles but keeps edges), and the blur is only used
+  // inside sharpen(), where it is subtracted back out.
   if (options.denoise) {
     data = medianFilter(data);
-    data = boxBlur(data);
   }
 
   data = stylize(data, options.simplify);
+  // Sharpen after stylizing, before sampling cells: edges get crisper
+  // so the pattern reads sharp instead of out of focus.
+  data = sharpen(data, 0.6);
   const samples = averageCells(data, options.width, options.height);
 
   const grid: Grid = samples.map((row) =>

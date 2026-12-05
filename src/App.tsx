@@ -32,9 +32,12 @@ export default function App() {
   const [width, setWidth] = useState(25);
   const [height, setHeight] = useState(25);
   const [lockRatio, setLockRatio] = useState(true);
-  const [denoise, setDenoise] = useState(true);
-  const [simplify, setSimplify] = useState(55);
-  const [maxColors, setMaxColors] = useState(24);
+  // v4 fidelity defaults: no blur by default, light simplify so close
+  // shades survive, and 40 colours instead of 24 so small accent
+  // colours (eyes, blush, a red dot) don't get merged away.
+  const [denoise, setDenoise] = useState(false);
+  const [simplify, setSimplify] = useState(20);
+  const [maxColors, setMaxColors] = useState(40);
   const [baseGrid, setBaseGrid] = useState<Grid | null>(null);
   const [edits, setEdits] = useState<Record<string, string | null>>({});
   // Undo history: one entry = the whole edits map before one stroke.
