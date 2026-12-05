@@ -379,12 +379,106 @@ figcaption {
 
 .pixel-canvas {
   display: block;
-  touch-action: none;
+  /* View mode must let the finger scroll the page; Paint / Erase
+     need touch-action:none so a drag paints instead of scrolling. */
+  touch-action: auto;
   /* Responsive safety net: never wider than its figure.
      The canvas keeps its real pixel size inside, the browser
      just scales the display down, so it stays sharp. */
   max-width: 100%;
   height: auto;
+}
+
+.pixel-canvas.tool-paint,
+.pixel-canvas.tool-erase {
+  touch-action: none;
+}
+
+.pixel-canvas.tool-view {
+  touch-action: pan-x pan-y;
+  cursor: default;
+}
+
+.figure-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.figure-head figcaption {
+  margin-bottom: 0;
+}
+
+.enlarge-btn {
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  border-color: #ffb3c8;
+  background: #fff0f5;
+}
+
+/* Full-screen enlarged pattern */
+.enlarge-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+}
+
+.enlarge-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.enlarge-zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.enlarge-zoom button {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  font-size: 18px;
+  font-weight: 700;
+  padding: 0;
+}
+
+.enlarge-close {
+  border-radius: 999px;
+  font-weight: 700;
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.enlarge-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  background: repeating-conic-gradient(#efeae0 0 25%, #f7f3ea 0 50%) 0 0 / 16px 16px;
+}
+
+.enlarge-scroll .grid-scroll {
+  max-height: none;
+  overflow: visible;
+  background: transparent;
+}
+
+.enlarge-scroll .pixel-canvas {
+  max-width: none;
 }
 
 .pixel-canvas.tool-erase {

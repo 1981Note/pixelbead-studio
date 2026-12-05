@@ -9,7 +9,12 @@ type Props = {
   showCoords: boolean;
   showCodes: boolean;
   selected: { x: number; y: number } | null;
-  tool: "paint" | "erase";
+  tool: "view" | "paint" | "erase";
+  // fitWidth=true (default): shrink cells so the whole pattern fits
+  // its column. fitWidth=false: keep the real cell size and let the
+  // container scroll — used by the enlarged full-screen view, where
+  // shrinking would defeat the point of zooming in.
+  fitWidth?: boolean;
   onCell: (x: number, y: number, dragging: boolean) => void;
 };
 
@@ -21,6 +26,7 @@ export function PixelGrid({
   showCodes,
   selected,
   tool,
+  fitWidth = true,
   onCell,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -48,10 +54,10 @@ export function PixelGrid({
   const desiredCell = Math.round(14 * zoom);
   const labelBase = showCoords ? 20 : 0;
   const maxCell =
-    wrapWidth > 0 && cols > 0
+    fitWidth && wrapWidth > 0 && cols > 0
       ? Math.max(6, Math.floor((wrapWidth - labelBase) / cols))
       : desiredCell;
-  const cell = Math.min(desiredCell, maxCell);
+  const cell = fitWidth ? Math.min(desiredCell, maxCell) : desiredCell;
   const label = showCoords ? Math.max(16, Math.round(cell * 0.72)) : 0;
 
   useEffect(() => {
@@ -68,7 +74,9 @@ export function PixelGrid({
     // CSS shrinks the canvas to its container (height scales with it).
     // cellFromEvent() already converts clicks using getBoundingClientRect(),
     // so tapping / painting still lands on the right cell after shrinking.
-    canvas.style.maxWidth = "100%";
+    // In the enlarged view (fitWidth=false) don't cap it — the whole
+    // point is to let cells grow past the screen and scroll.
+    canvas.style.maxWidth = fitWidth ? "100%" : "none";
     canvas.style.height = "auto";
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -139,7 +147,7 @@ export function PixelGrid({
         cell - 2,
       );
     }
-  }, [grid, zoom, showGrid, showCoords, showCodes, selected, cell, label, rows, cols, wrapWidth]);
+  }, [grid, zoom, showGrid, showCoords, showCodes, selected, cell, label, rows, cols, wrapWidth, fitWidth]);
 
   function cellFromEvent(e: PointerEvent<HTMLCanvasElement>) {
     const canvas = canvasRef.current;
@@ -161,11 +169,16 @@ export function PixelGrid({
         ref={canvasRef}
         className={`pixel-canvas tool-${tool}`}
         onPointerDown={(e) => {
-          (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
+          // In View mode don't capture the pointer: the finger needs
+          // to scroll the page, not start a paint stroke.
+          if (tool !== "view") {
+            (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
+          }
           const c = cellFromEvent(e);
           if (c) onCell(c.x, c.y, false);
         }}
         onPointerMove={(e) => {
+          if (tool === "view") return;
           if (e.buttons !== 1) return;
           const c = cellFromEvent(e);
           if (c) onCell(c.x, c.y, true);

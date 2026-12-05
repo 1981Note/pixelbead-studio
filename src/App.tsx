@@ -23,7 +23,7 @@ import {
 } from "./lib/process";
 import { loadImageFile, makeSampleImage, waitForImage } from "./lib/sample";
 
-type Tool = "paint" | "erase";
+type Tool = "view" | "paint" | "erase";
 
 export default function App() {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
@@ -46,7 +46,9 @@ export default function App() {
   const [showGrid, setShowGrid] = useState(true);
   const [showCoords, setShowCoords] = useState(true);
   const [showCodes, setShowCodes] = useState(true);
-  const [tool, setTool] = useState<Tool>("paint");
+  const [tool, setTool] = useState<Tool>("view");
+  const [enlarged, setEnlarged] = useState(false);
+  const [bigZoom, setBigZoom] = useState(2.4);
   const [paintCode, setPaintCode] = useState("H7");
   const [selected, setSelected] = useState<{ x: number; y: number } | null>(null);
   const [colorQuery, setColorQuery] = useState("");
@@ -168,6 +170,10 @@ export default function App() {
   function onCell(x: number, y: number, dragging: boolean) {
     if (!grid) return;
     if (!dragging) setSelected({ x, y });
+    // View mode is the default: tapping only selects a cell to show
+    // its code, dragging does nothing, so scrolling on mobile can't
+    // accidentally paint. Paint / Erase only work after tapping them.
+    if (tool === "view") return;
     if (tool === "erase") {
       applyEdit(`${x},${y}`, null, dragging);
       return;
@@ -362,16 +368,16 @@ export default function App() {
 
           <h2>Edit tools</h2>
           <div className="seg">
-            {(["paint", "erase"] as const).map((t) => (
+            {(["view", "paint", "erase"] as const).map((t) => (
               <button key={t} type="button" className={tool === t ? "on" : ""} onClick={() => setTool(t)}>
-                {t === "paint" ? "Paint" : "Erase"}
+                {t === "view" ? "View" : t === "paint" ? "Paint" : "Erase"}
               </button>
             ))}
             <button type="button" disabled={history.length === 0} onClick={undo}>
               Undo
             </button>
           </div>
-          <p className="hint">Paint is the default tool. Undo takes back one stroke.</p>
+          <p className="hint">View is the default — tap a cell to see its code. Tap Paint to edit, so scrolling won&apos;t paint by accident. Undo takes back one stroke.</p>
           {selected && grid && (
             <p className="hint">
               Cell {selected.x + 1}, {selected.y + 1}: {selectedCode ?? "empty"}
@@ -460,7 +466,20 @@ export default function App() {
             </figure>
             )}
             <figure>
-              <figcaption>Bead pattern</figcaption>
+              <div className="figure-head">
+                <figcaption>Bead pattern</figcaption>
+                <button
+                  type="button"
+                  className="ghost enlarge-btn"
+                  disabled={!grid}
+                  onClick={() => {
+                    setBigZoom(2.4);
+                    setEnlarged(true);
+                  }}
+                >
+                  Enlarge
+                </button>
+              </div>
               {grid ? (
                 <PixelGrid
                   grid={grid}
@@ -574,6 +593,42 @@ export default function App() {
           </section>
         </main>
       </section>
+
+      {/* Full-screen enlarged pattern: codes stay big enough to read
+          on a phone. It does NOT shrink to fit the screen — it scrolls
+          in both directions, so zooming in actually makes cells bigger. */}
+      {enlarged && grid && (
+        <div className="enlarge-overlay" role="dialog" aria-label="Enlarged bead pattern">
+          <div className="enlarge-bar">
+            <span>Bead pattern · {width}×{height}</span>
+            <div className="enlarge-zoom">
+              <button type="button" onClick={() => setBigZoom((z) => Math.max(1.4, +(z - 0.4).toFixed(1)))}>−</button>
+              <b>{bigZoom.toFixed(1)}×</b>
+              <button type="button" onClick={() => setBigZoom((z) => Math.min(4, +(z + 0.4).toFixed(1)))}>+</button>
+            </div>
+            <button type="button" className="enlarge-close" onClick={() => setEnlarged(false)}>
+              Close ×
+            </button>
+          </div>
+          <div className="enlarge-scroll">
+            <PixelGrid
+              grid={grid}
+              zoom={bigZoom}
+              showGrid={showGrid}
+              showCoords={showCoords}
+              showCodes={showCodes}
+              selected={selected}
+              tool="view"
+              fitWidth={false}
+              onCell={(x, y, dragging) => {
+                // Enlarged view never paints, even if Paint was
+                // selected in the main view. Tap only selects a cell.
+                if (!dragging) setSelected({ x, y });
+              }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
