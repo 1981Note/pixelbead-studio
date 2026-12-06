@@ -64,6 +64,77 @@ export function makeSampleImage(): HTMLImageElement {
   return img;
 }
 
+// A real pixel picture to test Pixel mode with: a 25x25 flower,
+// each cell a solid colour, thin grey grid lines on top.
+// The sample sunflower is a smooth photo, not pixel art — running
+// Pixel mode on it gives a different, worse result, because there
+// are no cells to read. So Pixel mode gets its own sample.
+export function makePixelSampleImage(): { img: HTMLImageElement; cols: number; rows: number } {
+  const cols = 25;
+  const rows = 25;
+  const cell = 32;
+  const canvas = document.createElement("canvas");
+  canvas.width = cols * cell;
+  canvas.height = rows * cell;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas unsupported");
+  // . = white, P = pink petal, Y = yellow centre, G = green stem/leaf
+  const map = [
+    ".........................",
+    ".........................",
+    ".........................",
+    ".........PPPPP............",
+    "........PPPPPPP...........",
+    "........PPYYPPP...........",
+    "........PPYYPPP...........",
+    "........PPPPPPP...........",
+    ".........PPPPP............",
+    "..........PPP.............",
+    "...........G..............",
+    "...........G..............",
+    "...........G..............",
+    "........GGGG..............",
+    ".......GGGGGG.............",
+    "........GGGGGG............",
+    "..........GGG.............",
+    "...........G..............",
+    "...........G..............",
+    "...........G..............",
+    ".........................",
+    ".........................",
+    ".........................",
+    ".........................",
+    ".........................",
+  ];
+  const colors: Record<string, string> = {
+    ".": "#ffffff",
+    P: "#ff8fb0",
+    Y: "#f2b33d",
+    G: "#6fbf63",
+  };
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      ctx.fillStyle = colors[map[y][x]] ?? "#ffffff";
+      ctx.fillRect(x * cell, y * cell, cell, cell);
+    }
+  }
+  ctx.strokeStyle = "#dddddd";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= cols; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * cell + 0.5, 0);
+    ctx.lineTo(i * cell + 0.5, canvas.height);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, i * cell + 0.5);
+    ctx.lineTo(canvas.width, i * cell + 0.5);
+    ctx.stroke();
+  }
+  const img = new Image();
+  img.src = canvas.toDataURL("image/png");
+  return { img, cols, rows };
+}
+
 export function loadImageFile(file: File): Promise<HTMLImageElement> {
   // Fix for the broken ORIGINAL preview:
   // The old version used URL.createObjectURL() and then called
