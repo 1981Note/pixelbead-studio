@@ -544,8 +544,7 @@ export default function App() {
               <p className="hint">
                 Grid size is counted when you upload. If the preview looks
                 shifted or doubled, change Width / Height above until it lines up —
-                count the cells across the top of the picture (this panda
-                sheet prints 1–30 across and 1–37 down, so set 30 × 37),
+                count the cells across the top of the picture,
                 then drag the red corners in the preview below to the
                 picture&apos;s own corners. Manual matching beats auto-detect
                 on small-grid pictures like this one.
