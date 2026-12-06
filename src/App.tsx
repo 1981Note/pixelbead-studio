@@ -1113,7 +1113,7 @@ function GridOverlay({
     onBoxChange(next, false);
   }
 
-  function onPointerUp(e: React.PointerEvent<HTMLCanvasElement>) {
+  function onPointerUp() {
     const drag = dragRef.current;
     if (!drag || !onBoxChange) return;
     dragRef.current = null;
