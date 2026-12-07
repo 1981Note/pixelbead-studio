@@ -26,7 +26,7 @@ import {
 } from "./lib/process";
 import { loadImageFile, makePixelSampleImage, makeSampleImage, waitForImage } from "./lib/sample";
 
-type Tool = "view" | "paint" | "erase";
+type Tool = "view" | "paint" | "erase" | "pick";
 
 export default function App() {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
@@ -329,6 +329,17 @@ export default function App() {
     // its code, dragging does nothing, so scrolling on mobile can't
     // accidentally paint. Paint / Erase only work after tapping them.
     if (tool === "view") return;
+    // Pick: tap a cell to take its colour as the paint colour,
+    // then it switches back to Paint so you can use it right away.
+    // Empty cells have no colour to pick.
+    if (tool === "pick") {
+      const code = grid[y][x];
+      if (code) {
+        setPaintCode(code);
+        setTool("paint");
+      }
+      return;
+    }
     if (tool === "erase") {
       applyEdit(`${x},${y}`, null, dragging);
       return;
@@ -544,7 +555,8 @@ export default function App() {
               <p className="hint">
                 Grid size is counted when you upload. If the preview looks
                 shifted or doubled, change Width / Height above until it lines up —
-                count the cells across the top of the picture,
+                count the cells across the top of the picture (this panda
+                sheet prints 1–30 across and 1–37 down, so set 30 × 37),
                 then drag the red corners in the preview below to the
                 picture&apos;s own corners. Manual matching beats auto-detect
                 on small-grid pictures like this one.
@@ -650,16 +662,16 @@ export default function App() {
 
           <h2>Edit tools</h2>
           <div className="seg">
-            {(["view", "paint", "erase"] as const).map((t) => (
+            {(["view", "paint", "erase", "pick"] as const).map((t) => (
               <button key={t} type="button" className={tool === t ? "on" : ""} onClick={() => setTool(t)}>
-                {t === "view" ? "View" : t === "paint" ? "Paint" : "Erase"}
+                {t === "view" ? "View" : t === "paint" ? "Paint" : t === "erase" ? "Erase" : "Pick"}
               </button>
             ))}
             <button type="button" disabled={history.length === 0} onClick={undo}>
               Undo
             </button>
           </div>
-          <p className="hint">View is the default — tap a cell to see its code. Tap Paint to edit, so scrolling won&apos;t paint by accident. Undo takes back one stroke.</p>
+          <p className="hint">View is the default — tap a cell to see its code. Tap Paint to edit, so scrolling won&apos;t paint by accident. Pick takes a colour from the pattern: tap Pick, then tap any cell, and that cell&apos;s colour becomes your paint colour. Undo takes back one stroke.</p>
           {selected && grid && (
             <p className="hint">
               Cell {selected.x + 1}, {selected.y + 1}: {selectedCode ?? "empty"}
@@ -962,6 +974,69 @@ export default function App() {
                 if (!dragging) setSelected({ x, y });
               }}
             />
+          </div>
+        </div>
+      )}
+      {/* Mobile paint bar: sticks to the bottom of the screen so
+          the paint colour is always in reach while the pattern is
+          up top — no more scrolling down to the swatches and back
+          up to paint. Colours already in the pattern come first,
+          then the rest of the MARD colours. Desktop keeps the
+          side-by-side layout, so the bar is mobile-only. */}
+      {grid && (
+        <div className="paintbar">
+          <div className="paintbar-top">
+            <span
+              className="paintbar-current"
+              style={{
+                background: MARD_COLORS.find((c) => c.code === paintCode)?.hex ?? "#fff",
+                color: contrastText(MARD_COLORS.find((c) => c.code === paintCode)?.hex ?? "#fff"),
+              }}
+            >
+              {paintCode}
+            </span>
+            <div className="seg paintbar-seg">
+              {(["view", "paint", "erase", "pick"] as const).map((t) => (
+                <button key={t} type="button" className={tool === t ? "on" : ""} onClick={() => setTool(t)}>
+                  {t === "view" ? "View" : t === "paint" ? "Paint" : t === "erase" ? "Erase" : "Pick"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="paintbar-strip">
+            {usage.map((u) => (
+              <button
+                key={u.code}
+                type="button"
+                className={paintCode === u.code ? "swatch on" : "swatch"}
+                style={{ background: u.color?.hex, color: contrastText(u.color?.hex ?? "#fff") }}
+                onClick={() => {
+                  setPaintCode(u.code);
+                  setTool("paint");
+                }}
+                title={`${u.code} · ${u.n} beads`}
+              >
+                {u.code}
+              </button>
+            ))}
+            <span className="paintbar-div" />
+            {filteredColors
+              .filter((c) => !usage.some((u) => u.code === c.code))
+              .map((c) => (
+                <button
+                  key={c.code}
+                  type="button"
+                  className={paintCode === c.code ? "swatch on" : "swatch"}
+                  style={{ background: c.hex, color: contrastText(c.hex) }}
+                  onClick={() => {
+                    setPaintCode(c.code);
+                    setTool("paint");
+                  }}
+                  title={c.code}
+                >
+                  {c.code}
+                </button>
+              ))}
           </div>
         </div>
       )}

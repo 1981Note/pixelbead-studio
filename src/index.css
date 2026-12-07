@@ -530,7 +530,71 @@ tfoot td {
   border: 1px solid #ddd;
 }
 
+/* Mobile paint bar: hidden on desktop, fixed to the bottom of the
+   screen on phones so the paint colour stays in reach while the
+   pattern is up top. */
+.paintbar {
+  display: none;
+}
+
 @media (max-width: 900px) {
+  .app {
+    padding-bottom: 150px;
+  }
+
+  .paintbar {
+    display: block;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    background: var(--paper);
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -4px 16px rgb(61 44 46 / 0.12);
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  }
+
+  .paintbar-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .paintbar-current {
+    flex: none;
+    min-width: 52px;
+    text-align: center;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 7px 8px;
+    border-radius: 999px;
+    border: 2px solid var(--ink);
+  }
+
+  .paintbar-seg {
+    flex: 1;
+  }
+
+  .paintbar-strip {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .paintbar-strip .swatch {
+    flex: none;
+  }
+
+  .paintbar-div {
+    flex: none;
+    width: 2px;
+    background: var(--line);
+    margin: 4px 2px;
+  }
+
   .compare,
   .upload-panel {
     grid-template-columns: 1fr;

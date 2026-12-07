@@ -9,7 +9,7 @@ type Props = {
   showCoords: boolean;
   showCodes: boolean;
   selected: { x: number; y: number } | null;
-  tool: "view" | "paint" | "erase";
+  tool: "view" | "paint" | "erase" | "pick";
   // fitWidth=true (default): shrink cells so the whole pattern fits
   // its column. fitWidth=false: keep the real cell size and let the
   // container scroll — used by the enlarged full-screen view, where
@@ -169,16 +169,16 @@ export function PixelGrid({
         ref={canvasRef}
         className={`pixel-canvas tool-${tool}`}
         onPointerDown={(e) => {
-          // In View mode don't capture the pointer: the finger needs
-          // to scroll the page, not start a paint stroke.
-          if (tool !== "view") {
+          // Only Paint / Erase capture the pointer: in View and Pick
+          // the finger needs to scroll the page, not start a stroke.
+          if (tool === "paint" || tool === "erase") {
             (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
           }
           const c = cellFromEvent(e);
           if (c) onCell(c.x, c.y, false);
         }}
         onPointerMove={(e) => {
-          if (tool === "view") return;
+          if (tool === "view" || tool === "pick") return;
           if (e.buttons !== 1) return;
           const c = cellFromEvent(e);
           if (c) onCell(c.x, c.y, true);
