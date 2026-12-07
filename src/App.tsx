@@ -672,7 +672,7 @@ export default function App() {
             onChange={(e) => setColorQuery(e.target.value)}
           />
           <div className="swatches">
-            {filteredColors.slice(0, 80).map((c) => (
+            {filteredColors.map((c) => (
               <button
                 key={c.code}
                 type="button"

@@ -280,7 +280,7 @@ button:disabled {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 4px;
-  max-height: 180px;
+  max-height: 240px;
   overflow: auto;
 }
 
