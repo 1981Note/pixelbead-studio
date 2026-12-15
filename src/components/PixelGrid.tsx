@@ -9,7 +9,7 @@ type Props = {
   showCoords: boolean;
   showCodes: boolean;
   selected: { x: number; y: number } | null;
-  tool: "view" | "paint" | "erase" | "pick";
+  tool: "view" | "paint" | "erase";
   // fitWidth=true (default): shrink cells so the whole pattern fits
   // its column. fitWidth=false: keep the real cell size and let the
   // container scroll — used by the enlarged full-screen view, where
@@ -57,7 +57,12 @@ export function PixelGrid({
     fitWidth && wrapWidth > 0 && cols > 0
       ? Math.max(6, Math.floor((wrapWidth - labelBase) / cols))
       : desiredCell;
-  const cell = fitWidth ? Math.min(desiredCell, maxCell) : desiredCell;
+  // At the default zoom the pattern shrinks to fit its column.
+  // Zooming in past default (slider or Ctrl+wheel) means the user
+  // wants bigger cells, so stop capping and let the container
+  // scroll instead — otherwise zoom does nothing on big patterns.
+  const zoomedIn = zoom > 1.4;
+  const cell = fitWidth && !zoomedIn ? Math.min(desiredCell, maxCell) : desiredCell;
   const label = showCoords ? Math.max(16, Math.round(cell * 0.72)) : 0;
 
   useEffect(() => {
@@ -76,7 +81,7 @@ export function PixelGrid({
     // so tapping / painting still lands on the right cell after shrinking.
     // In the enlarged view (fitWidth=false) don't cap it — the whole
     // point is to let cells grow past the screen and scroll.
-    canvas.style.maxWidth = fitWidth ? "100%" : "none";
+    canvas.style.maxWidth = fitWidth && !zoomedIn ? "100%" : "none";
     canvas.style.height = "auto";
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -121,7 +126,9 @@ export function PixelGrid({
     }
 
     if (showGrid) {
-      ctx.strokeStyle = "rgba(28, 22, 16, 0.28)";
+      // Minor lines light, orange major lines every 5 cells —
+      // same as the exported chart, so counting is easy.
+      ctx.strokeStyle = "rgba(28, 22, 16, 0.16)";
       ctx.lineWidth = 1;
       for (let x = 0; x <= cols; x++) {
         ctx.beginPath();
@@ -135,6 +142,21 @@ export function PixelGrid({
         ctx.lineTo(label + cols * cell, label + y * cell + 0.5);
         ctx.stroke();
       }
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 1.5;
+      for (let x = 0; x <= cols; x += 5) {
+        ctx.beginPath();
+        ctx.moveTo(label + x * cell, label);
+        ctx.lineTo(label + x * cell, label + rows * cell);
+        ctx.stroke();
+      }
+      for (let y = 0; y <= rows; y += 5) {
+        ctx.beginPath();
+        ctx.moveTo(label, label + y * cell);
+        ctx.lineTo(label + cols * cell, label + y * cell);
+        ctx.stroke();
+      }
+      ctx.strokeRect(label, label, cols * cell, rows * cell);
     }
 
     if (selected) {
@@ -169,7 +191,7 @@ export function PixelGrid({
         ref={canvasRef}
         className={`pixel-canvas tool-${tool}`}
         onPointerDown={(e) => {
-          // Only Paint / Erase capture the pointer: in View and Pick
+          // Only Paint / Erase capture the pointer: in View
           // the finger needs to scroll the page, not start a stroke.
           if (tool === "paint" || tool === "erase") {
             (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
@@ -178,7 +200,7 @@ export function PixelGrid({
           if (c) onCell(c.x, c.y, false);
         }}
         onPointerMove={(e) => {
-          if (tool === "view" || tool === "pick") return;
+          if (tool === "view") return;
           if (e.buttons !== 1) return;
           const c = cellFromEvent(e);
           if (c) onCell(c.x, c.y, true);

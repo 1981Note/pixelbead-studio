@@ -250,4 +250,3 @@ if (MARD_COLORS.length !== 221) {
   throw new Error(`Expected 221 MARD standard colors, got ${MARD_COLORS.length}`);
 }
 
-export const MARD_BY_CODE = new Map(MARD_COLORS.map((c) => [c.code, c]));

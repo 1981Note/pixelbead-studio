@@ -26,7 +26,65 @@ import {
 } from "./lib/process";
 import { loadImageFile, makePixelSampleImage, makeSampleImage, waitForImage } from "./lib/sample";
 
-type Tool = "view" | "paint" | "erase" | "pick";
+type Tool = "view" | "paint" | "erase";
+
+// Subject framing for Photo mode: centre of the frame as fractions
+// of the image, plus zoom (1 = largest frame that fits the photo
+// at the grid's aspect ratio, the old centre cover-crop).
+type CropState = { cx: number; cy: number; zoom: number };
+const DEFAULT_CROP: CropState = { cx: 0.5, cy: 0.5, zoom: 1 };
+
+function cropRectFor(
+  img: HTMLImageElement,
+  cols: number,
+  rows: number,
+  crop: CropState,
+): { x: number; y: number; w: number; h: number } {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  const baseW = Math.min(iw, (ih * cols) / rows);
+  const baseH = (baseW * rows) / cols;
+  const fw = baseW / crop.zoom;
+  const fh = baseH / crop.zoom;
+  const cx = Math.max(fw / 2 / iw, Math.min(1 - fw / 2 / iw, crop.cx));
+  const cy = Math.max(fh / 2 / ih, Math.min(1 - fh / 2 / ih, crop.cy));
+  return { x: cx - fw / 2 / iw, y: cy - fh / 2 / ih, w: fw / iw, h: fh / ih };
+}
+
+// Autosave: the work in progress (pattern, edits, settings, and
+// the uploaded picture) is kept in this browser's localStorage so
+// an accidental refresh doesn't lose a half-painted pattern.
+// Nothing is sent anywhere — there is no server. On a shared shop
+// device the next customer would see the last pattern, so there
+// is a Start over button that clears the save completely.
+const SAVE_KEY = "pixelbead-studio-save-v1";
+const VALID_CODES = new Set(MARD_COLORS.map((c) => c.code));
+
+function validGrid(value: unknown): Grid | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_SIZE) return null;
+  const cols = Array.isArray(value[0]) ? value[0].length : 0;
+  if (cols === 0 || cols > MAX_SIZE) return null;
+  for (const row of value) {
+    if (!Array.isArray(row) || row.length !== cols) return null;
+    for (const cell of row) {
+      if (cell !== null && (typeof cell !== "string" || !VALID_CODES.has(cell))) return null;
+    }
+  }
+  return value as Grid;
+}
+
+function validEdits(value: unknown, cols: number, rows: number): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  if (!value || typeof value !== "object") return out;
+  for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+    const m = /^(\d+),(\d+)$/.exec(key);
+    if (!m) continue;
+    if (Number(m[1]) >= cols || Number(m[2]) >= rows) continue;
+    if (v !== null && (typeof v !== "string" || !VALID_CODES.has(v))) continue;
+    out[key] = v as string | null;
+  }
+  return out;
+}
 
 export default function App() {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
@@ -52,6 +110,12 @@ export default function App() {
   const [denoise, setDenoise] = useState(false);
   const [simplify, setSimplify] = useState(20);
   const [maxColors, setMaxColors] = useState(40);
+  const [crop, setCrop] = useState<CropState>(DEFAULT_CROP);
+  const cropRef = useRef<CropState>(DEFAULT_CROP);
+  const updateCrop = useCallback((next: CropState) => {
+    cropRef.current = next;
+    setCrop(next);
+  }, []);
   const [baseGrid, setBaseGrid] = useState<Grid | null>(null);
   const [edits, setEdits] = useState<Record<string, string | null>>({});
   // Undo history: one entry = the whole edits map before one stroke.
@@ -66,6 +130,204 @@ export default function App() {
   const [tool, setTool] = useState<Tool>("view");
   const [enlarged, setEnlarged] = useState(false);
   const [bigZoom, setBigZoom] = useState(2.4);
+  // Pinch-to-zoom + two-finger pan inside the Enlarge overlay, in
+  // every tool mode: one finger paints (or pans in View), a second
+  // finger turns the gesture into pinch/pan. Handlers run in the
+  // capture phase so the second finger never reaches the canvas
+  // and paints a stray cell; if it lands within 300ms of the
+  // first, the partial stroke the first finger just started is
+  // undone, because that was a pinch, not painting. The anchor
+  // keeps the pattern point under the fingers in place while the
+  // cell size changes.
+  const enlargeScrollRef = useRef<HTMLDivElement>(null);
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ dist: number; zoom: number; midX: number; midY: number } | null>(null);
+  const panRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+  const anchorRef = useRef<{ ratio: number; midX: number; midY: number; left: number; top: number } | null>(null);
+  const firstDownRef = useRef<{ time: number; historyLen: number } | null>(null);
+  const patternWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    const el = enlargeScrollRef.current;
+    if (!anchor || !el) return;
+    anchorRef.current = null;
+    el.scrollLeft = (anchor.left + anchor.midX) * anchor.ratio - anchor.midX;
+    el.scrollTop = (anchor.top + anchor.midY) * anchor.ratio - anchor.midY;
+  }, [bigZoom]);
+
+  // Mouse-wheel zoom. In the overlay plain wheel zooms (drag /
+  // pinch still move around). On the main page pattern it is
+  // Ctrl/Cmd + wheel (trackpad pinch sends that too), so plain
+  // wheel keeps scrolling the page. Listeners are non-passive so
+  // preventDefault actually stops the browser zooming the page.
+  useEffect(() => {
+    const el = enlargeScrollRef.current;
+    if (!enlarged || !el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0015);
+      setBigZoom((z) => {
+        const next = Math.max(1.4, Math.min(4, z * factor));
+        if (next !== z) {
+          const rect = el.getBoundingClientRect();
+          anchorRef.current = {
+            ratio: next / z,
+            midX: e.clientX - rect.left,
+            midY: e.clientY - rect.top,
+            left: el.scrollLeft,
+            top: el.scrollTop,
+          };
+        }
+        return next;
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [enlarged]);
+
+  useEffect(() => {
+    const el = patternWrapRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0015);
+      setZoom((z) => Math.max(0.8, Math.min(4, z * factor)));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  function enlargePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    const el = enlargeScrollRef.current;
+    if (!el) return;
+    const isSecond = pointersRef.current.size >= 1 && !pointersRef.current.has(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (isSecond) {
+      // Second finger: this is a pinch/pan gesture, not painting.
+      e.stopPropagation();
+      e.preventDefault();
+      const first = firstDownRef.current;
+      if (first && performance.now() - first.time < 300 && history.length > first.historyLen) {
+        undo();
+      }
+      const [a, b] = [...pointersRef.current.values()];
+      pinchRef.current = {
+        dist: Math.hypot(a.x - b.x, a.y - b.y),
+        zoom: bigZoom,
+        midX: (a.x + b.x) / 2,
+        midY: (a.y + b.y) / 2,
+      };
+      panRef.current = null;
+    } else {
+      firstDownRef.current = { time: performance.now(), historyLen: history.length };
+      if (tool === "view") {
+        panRef.current = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop };
+      }
+    }
+  }
+
+  function enlargePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const el = enlargeScrollRef.current;
+    if (!el) return;
+    if (pinchRef.current && pointersRef.current.size >= 2) {
+      e.stopPropagation();
+      e.preventDefault();
+      const [a, b] = [...pointersRef.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      // Two-finger pan: scroll by the midpoint's movement.
+      el.scrollLeft -= midX - pinchRef.current.midX;
+      el.scrollTop -= midY - pinchRef.current.midY;
+      pinchRef.current.midX = midX;
+      pinchRef.current.midY = midY;
+      if (pinchRef.current.dist <= 0) return;
+      const next = Math.max(1.4, Math.min(4, pinchRef.current.zoom * (dist / pinchRef.current.dist)));
+      if (Math.abs(next - bigZoom) < 0.02) return;
+      const rect = el.getBoundingClientRect();
+      anchorRef.current = {
+        ratio: next / bigZoom,
+        midX: midX - rect.left,
+        midY: midY - rect.top,
+        left: el.scrollLeft,
+        top: el.scrollTop,
+      };
+      setBigZoom(next);
+    } else if (panRef.current && pointersRef.current.size === 1 && tool === "view") {
+      el.scrollLeft = panRef.current.left - (e.clientX - panRef.current.x);
+      el.scrollTop = panRef.current.top - (e.clientY - panRef.current.y);
+    }
+  }
+
+  // Subject-framing gestures: one finger drags the frame, two
+  // fingers pinch its size. The pattern reconverts on release.
+  const cropPointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const cropPinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const cropWrapRef = useRef<HTMLDivElement>(null);
+
+  function commitCrop() {
+    if (image && loadedMode === "photo") {
+      void runProcess(image, width, height, { crop: cropRef.current });
+    }
+  }
+
+  function cropPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    cropPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (cropPointersRef.current.size === 2) {
+      const [a, b] = [...cropPointersRef.current.values()];
+      cropPinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: cropRef.current.zoom };
+    }
+  }
+
+  function cropPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const prev = cropPointersRef.current.get(e.pointerId);
+    if (!prev) return;
+    cropPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const wrap = cropWrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    if (cropPinchRef.current && cropPointersRef.current.size === 2) {
+      const [a, b] = [...cropPointersRef.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (cropPinchRef.current.dist > 0) {
+        const zoom = Math.max(1, Math.min(4, cropPinchRef.current.zoom * (dist / cropPinchRef.current.dist)));
+        updateCrop({ ...cropRef.current, zoom });
+      }
+    } else if (cropPointersRef.current.size === 1) {
+      // Dragging the frame over the photo: centre follows the finger.
+      updateCrop({
+        ...cropRef.current,
+        cx: cropRef.current.cx + (e.clientX - prev.x) / rect.width,
+        cy: cropRef.current.cy + (e.clientY - prev.y) / rect.height,
+      });
+    }
+  }
+
+  function cropPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    cropPointersRef.current.delete(e.pointerId);
+    if (cropPointersRef.current.size < 2) cropPinchRef.current = null;
+    if (cropPointersRef.current.size === 0) commitCrop();
+  }
+
+  function enlargePointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    const wasPinch = pinchRef.current !== null;
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (wasPinch) e.stopPropagation();
+    const el = enlargeScrollRef.current;
+    if (pointersRef.current.size === 1 && el && tool === "view") {
+      const [p] = [...pointersRef.current.values()];
+      panRef.current = { x: p.x, y: p.y, left: el.scrollLeft, top: el.scrollTop };
+    } else if (pointersRef.current.size === 0) {
+      panRef.current = null;
+      firstDownRef.current = null;
+    }
+  }
   const [paintCode, setPaintCode] = useState("H7");
   const [selected, setSelected] = useState<{ x: number; y: number } | null>(null);
   const [colorQuery, setColorQuery] = useState("");
@@ -79,7 +341,7 @@ export default function App() {
       img: HTMLImageElement,
       w: number,
       h: number,
-      opts?: { denoise?: boolean; simplify?: number; maxColors?: number },
+      opts?: { denoise?: boolean; simplify?: number; maxColors?: number; crop?: CropState },
     ) => {
       setBusy(true);
       await new Promise((r) => setTimeout(r, 20));
@@ -90,6 +352,7 @@ export default function App() {
           denoise: opts?.denoise ?? denoise,
           simplify: opts?.simplify ?? simplify,
           maxColors: opts?.maxColors ?? maxColors,
+          crop: cropRectFor(img, w, h, opts?.crop ?? cropRef.current),
         });
         setBaseGrid(next);
         setEdits({});
@@ -136,6 +399,149 @@ export default function App() {
     if (!b) return null;
     return { x0: b.x0 + offsetX, y0: b.y0 + offsetY, x1: b.x1 + offsetX + stretchX, y1: b.y1 + offsetY + stretchY };
   }, [offsetX, offsetY, stretchX, stretchY]);
+
+  // --- Autosave / restore (see SAVE_KEY note at the top) ---
+  const [saveReady, setSaveReady] = useState(false);
+  const [restoredNote, setRestoredNote] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (raw) {
+        const s = JSON.parse(raw) as Record<string, unknown>;
+        const savedGrid = validGrid(s.baseGrid);
+        if (savedGrid) {
+          const rows = savedGrid.length;
+          const cols = savedGrid[0].length;
+          setBaseGrid(savedGrid);
+          setEdits(validEdits(s.edits, cols, rows));
+          setWidth(cols);
+          setHeight(rows);
+          if (s.mode === "photo" || s.mode === "pixel") setMode(s.mode);
+          if (s.loadedMode === "photo" || s.loadedMode === "pixel") setLoadedMode(s.loadedMode);
+          if (typeof s.lockRatio === "boolean") setLockRatio(s.lockRatio);
+          if (typeof s.denoise === "boolean") setDenoise(s.denoise);
+          if (typeof s.simplify === "number") setSimplify(Math.max(0, Math.min(100, s.simplify)));
+          if (typeof s.maxColors === "number") setMaxColors(Math.max(2, Math.min(80, s.maxColors)));
+          if (typeof s.paintCode === "string" && VALID_CODES.has(s.paintCode)) setPaintCode(s.paintCode);
+          if (typeof s.showGrid === "boolean") setShowGrid(s.showGrid);
+          if (typeof s.showCoords === "boolean") setShowCoords(s.showCoords);
+          if (typeof s.showCodes === "boolean") setShowCodes(s.showCodes);
+          if (typeof s.offsetX === "number") setOffsetX(s.offsetX);
+          if (typeof s.offsetY === "number") setOffsetY(s.offsetY);
+          if (typeof s.stretchX === "number") setStretchX(s.stretchX);
+          if (typeof s.stretchY === "number") setStretchY(s.stretchY);
+          const box = s.pixelBox as PixelBox | null;
+          if (
+            box &&
+            [box.x0, box.y0, box.x1, box.y1].every((n) => typeof n === "number" && Number.isFinite(n))
+          ) {
+            pixelBoxRef.current = box;
+          }
+          if (typeof s.imageSrc === "string" && s.imageSrc.startsWith("data:image/")) {
+            const src = s.imageSrc;
+            const img = new Image();
+            img.onload = () => {
+              ratioRef.current = img.naturalWidth / img.naturalHeight;
+              setImage(img);
+              setImageSrc(src);
+            };
+            img.src = src;
+          }
+          const savedCrop = s.crop as CropState | undefined;
+          if (
+            savedCrop &&
+            [savedCrop.cx, savedCrop.cy, savedCrop.zoom].every(
+              (n) => typeof n === "number" && Number.isFinite(n),
+            )
+          ) {
+            updateCrop({
+              cx: Math.max(0, Math.min(1, savedCrop.cx)),
+              cy: Math.max(0, Math.min(1, savedCrop.cy)),
+              zoom: Math.max(1, Math.min(4, savedCrop.zoom)),
+            });
+          }
+          setRestoredNote(true);
+        }
+      }
+    } catch {
+      // Corrupt or unavailable storage: start fresh, never crash.
+    }
+    setSaveReady(true);
+    // Restore runs once on mount; setters are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!saveReady || !baseGrid) return;
+    const timer = setTimeout(() => {
+      const payload: Record<string, unknown> = {
+        v: 1,
+        savedAt: Date.now(),
+        imageSrc,
+        mode,
+        loadedMode,
+        lockRatio,
+        denoise,
+        simplify,
+        maxColors,
+        baseGrid,
+        edits,
+        paintCode,
+        showGrid,
+        showCoords,
+        showCodes,
+        offsetX,
+        offsetY,
+        stretchX,
+        stretchY,
+        pixelBox: pixelBoxRef.current,
+        crop: cropRef.current,
+      };
+      try {
+        localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
+      } catch {
+        // A big phone photo can exceed the ~5MB storage quota.
+        // The pattern itself is small and is the actual work, so
+        // save again without the picture rather than not at all.
+        try {
+          localStorage.setItem(SAVE_KEY, JSON.stringify({ ...payload, imageSrc: null }));
+        } catch {
+          // Storage full or blocked (private mode): autosave is
+          // best-effort, the tool still works without it.
+        }
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [
+    saveReady, baseGrid, edits, imageSrc, mode, loadedMode, lockRatio, denoise,
+    simplify, maxColors, paintCode, showGrid, showCoords,
+    showCodes, offsetX, offsetY, stretchX, stretchY, crop,
+  ]);
+
+  function startOver() {
+    if (!window.confirm("Start over? This clears the current pattern and the saved copy on this device.")) return;
+    try {
+      localStorage.removeItem(SAVE_KEY);
+    } catch {
+      // ignore: clearing state below is what the customer sees
+    }
+    setImage(null);
+    setImageSrc(null);
+    setBaseGrid(null);
+    setEdits({});
+    setHistory([]);
+    setSelected(null);
+    setLoadedMode(null);
+    setDetectNote("");
+    setRestoredNote(false);
+    setOffsetX(0);
+    setOffsetY(0);
+    setStretchX(0);
+    setStretchY(0);
+    pixelBoxRef.current = null;
+    updateCrop(DEFAULT_CROP);
+  }
   const runPixel = useCallback(async (img: HTMLImageElement, w: number, h: number, box?: PixelBox | null) => {
     setBusy(true);
     await new Promise((r) => setTimeout(r, 20));
@@ -185,7 +591,18 @@ export default function App() {
   }, [baseGrid, edits]);
 
   async function applyFile(file: File) {
-    const img = await loadImageFile(file);
+    let img: HTMLImageElement;
+    try {
+      img = await loadImageFile(file);
+    } catch {
+      // Dropped files bypass the picker's type filter, so a
+      // non-image or corrupt file lands here. Say so instead of
+      // failing silently.
+      window.alert("Could not read that file. Please use a JPG, PNG, or WebP image.");
+      return;
+    }
+    setRestoredNote(false);
+    updateCrop(DEFAULT_CROP);
     ratioRef.current = img.naturalWidth / img.naturalHeight;
     setImage(img);
     setImageSrc(img.src);
@@ -206,10 +623,12 @@ export default function App() {
       h = clampSize(Math.round(w / ratioRef.current));
       setHeight(h);
     }
-    await runProcess(img, w, h);
+    await runProcess(img, w, h, { crop: DEFAULT_CROP });
   }
 
   async function applySample() {
+    setRestoredNote(false);
+    updateCrop(DEFAULT_CROP);
     if (mode === "pixel") {
       const { img, cols, rows } = makePixelSampleImage();
       await waitForImage(img);
@@ -232,7 +651,7 @@ export default function App() {
     setLoadedMode("photo");
     setWidth(25);
     setHeight(25);
-    await runProcess(img, 25, 25);
+    await runProcess(img, 25, 25, { crop: DEFAULT_CROP });
   }
 
   function reprocess(w: number, h: number) {
@@ -322,24 +741,24 @@ export default function App() {
     setEdits(last);
   }
 
+  // Picking a colour in a paint bar: switch to Paint, drop any
+  // selection so the next tap paints instead of recolouring.
+  function pickPaint(code: string) {
+    setPaintCode(code);
+    setTool("paint");
+    setSelected(null);
+  }
+
   function onCell(x: number, y: number, dragging: boolean) {
     if (!grid) return;
-    if (!dragging) setSelected({ x, y });
+    // Only View selects a cell. While painting, the black
+    // selection box on the last painted cell is just in the way —
+    // you chose a colour, now you paint, nothing stays selected.
+    if (!dragging && tool === "view") setSelected({ x, y });
     // View mode is the default: tapping only selects a cell to show
     // its code, dragging does nothing, so scrolling on mobile can't
     // accidentally paint. Paint / Erase only work after tapping them.
     if (tool === "view") return;
-    // Pick: tap a cell to take its colour as the paint colour,
-    // then it switches back to Paint so you can use it right away.
-    // Empty cells have no colour to pick.
-    if (tool === "pick") {
-      const code = grid[y][x];
-      if (code) {
-        setPaintCode(code);
-        setTool("paint");
-      }
-      return;
-    }
     if (tool === "erase") {
       applyEdit(`${x},${y}`, null, dragging);
       return;
@@ -377,7 +796,7 @@ export default function App() {
       (u) => `${u.code}\t${u.n}\t${u.pct.toFixed(1)}%\tbuy ${u.extra}`,
     );
     lines.push(
-      `TOTAL\t${usage.length} colors\t${beads} beads\t${formatMoney(price.price)}${price.exact ? "" : price.calculated ? " (calculated by area)" : " (closest size — confirm in store)"}`,
+      `TOTAL\t${usage.length} colors\t${beads} beads\t${price.inStore ? "price confirmed in store" : formatMoney(price.price)}${price.calculated ? " (calculated by area)" : !price.inStore && !price.exact ? ` (fits ${price.preset.label} frame)` : ""}`,
     );
     return lines.join("\n");
   }, [usage, beads, grid, price]);
@@ -393,7 +812,17 @@ export default function App() {
           <strong>YOLO</strong>
           <span>handmade beads</span>
         </div>
+        {baseGrid && (
+          <button type="button" className="start-over-btn" onClick={startOver}>
+            Start over
+          </button>
+        )}
       </header>
+      {restoredNote && baseGrid && (
+        <p className="hint">
+          Restored your last pattern from this device — it saves automatically as you work. Tap Start over to clear it.
+        </p>
+      )}
 
       <section className="panel upload-panel">
         <div
@@ -538,13 +967,15 @@ export default function App() {
             </div>
             <div>
               <span>Price</span>
-              <b>{formatMoney(price.price)}</b>
+              <b>{price.inStore ? "In store" : formatMoney(price.price)}</b>
             </div>
             {!price.exact && (
               <p className="note">
-                {price.calculated
-                  ? "Bigger than 45×45 — priced by area at the 45×45 rate."
-                  : "Closest kit price — confirm in store."}
+                {price.inStore
+                  ? "Bigger than the 45×45 frame — actual price confirmed in store."
+                  : price.calculated
+                    ? "Both sides over 45 — priced by area at the 45×45 rate."
+                    : `Fits the ${price.preset.label} frame.`}
               </p>
             )}
           </div>
@@ -635,7 +1066,7 @@ export default function App() {
                     if (image) void runProcess(image, width, height, { denoise: e.target.checked });
                   }}
                 />
-                Denoise (blur + median)
+                Denoise (remove speckles)
               </label>
               <Range
                 label={`Simplify ${simplify}`}
@@ -661,17 +1092,8 @@ export default function App() {
           </p>
 
           <h2>Edit tools</h2>
-          <div className="seg">
-            {(["view", "paint", "erase", "pick"] as const).map((t) => (
-              <button key={t} type="button" className={tool === t ? "on" : ""} onClick={() => setTool(t)}>
-                {t === "view" ? "View" : t === "paint" ? "Paint" : t === "erase" ? "Erase" : "Pick"}
-              </button>
-            ))}
-            <button type="button" disabled={history.length === 0} onClick={undo}>
-              Undo
-            </button>
-          </div>
-          <p className="hint">View is the default — tap a cell to see its code. Tap Paint to edit, so scrolling won&apos;t paint by accident. Pick takes a colour from the pattern: tap Pick, then tap any cell, and that cell&apos;s colour becomes your paint colour. Undo takes back one stroke.</p>
+          <ToolSeg tool={tool} setTool={setTool} canUndo={history.length > 0} undo={undo} />
+          <p className="hint">View is the default — tap a cell to see its code. Tap Paint to edit, so scrolling won&apos;t paint by accident. Undo takes back one stroke.</p>
           {selected && grid && (
             <p className="hint">
               Cell {selected.x + 1}, {selected.y + 1}: {selectedCode ?? "empty"}
@@ -685,22 +1107,21 @@ export default function App() {
           />
           <div className="swatches">
             {filteredColors.map((c) => (
-              <button
+              <Swatch
                 key={c.code}
-                type="button"
-                className={paintCode === c.code ? "swatch on" : "swatch"}
-                style={{ background: c.hex, color: contrastText(c.hex) }}
-                onClick={() => {
-                  setPaintCode(c.code);
+                code={c.code}
+                hex={c.hex}
+                active={paintCode === c.code}
+                title={swatchTitle(c.code)}
+                onPick={(code) => {
+                  setPaintCode(code);
                   setTool("paint");
                   if (selected) {
-                    applyEdit(`${selected.x},${selected.y}`, c.code, false);
+                    applyEdit(`${selected.x},${selected.y}`, code, false);
+                    setSelected(null);
                   }
                 }}
-                title={c.code}
-              >
-                {c.code}
-              </button>
+              />
             ))}
           </div>
           <button
@@ -731,7 +1152,7 @@ export default function App() {
             <input type="checkbox" checked={showCodes} onChange={(e) => setShowCodes(e.target.checked)} />
             Color codes on cells
           </label>
-          <Range label={`Zoom ${zoom.toFixed(1)}×`} min={8} max={28} value={Math.round(zoom * 10)} onChange={(v) => setZoom(v / 10)} />
+          <Range label={`Zoom ${zoom.toFixed(1)}×`} min={8} max={40} value={Math.round(zoom * 10)} onChange={(v) => setZoom(v / 10)} />
         </aside>
 
         <main className="stage">
@@ -740,10 +1161,8 @@ export default function App() {
               {width}×{height} beads · {formatCm(beadsToCm(width))} × {formatCm(beadsToCm(height))}
             </span>
             <strong>
-              {formatMoney(price.price)}
-              {!price.exact && (
-                <em>{price.calculated ? " calculated by area" : " closest size — confirm in store"}</em>
-              )}
+              {price.inStore ? "Price confirmed in store" : formatMoney(price.price)}
+              {price.calculated ? <em> calculated by area</em> : !price.inStore && !price.exact && <em> fits {price.preset.label} frame</em>}
             </strong>
             {busy && <span className="busy">Converting…</span>}
           </div>
@@ -777,6 +1196,61 @@ export default function App() {
             </figure>
           )}
 
+          {mode === "photo" && image && loadedMode === "photo" && (
+            <figure>
+              <div className="figure-head">
+                <figcaption>Frame your subject — drag the frame, pinch or slide to zoom</figcaption>
+                <button
+                  type="button"
+                  className="ghost enlarge-btn"
+                  onClick={() => {
+                    updateCrop(DEFAULT_CROP);
+                    void runProcess(image, width, height, { crop: DEFAULT_CROP });
+                  }}
+                >
+                  Reset frame
+                </button>
+              </div>
+              <div
+                className="crop-wrap"
+                ref={cropWrapRef}
+                onPointerDown={cropPointerDown}
+                onPointerMove={cropPointerMove}
+                onPointerUp={cropPointerUp}
+                onPointerCancel={cropPointerUp}
+              >
+                <img src={imageSrc ?? image.src} alt="Photo to frame" draggable={false} />
+                {(() => {
+                  const r = cropRectFor(image, width, height, crop);
+                  return (
+                    <div
+                      className="crop-frame"
+                      style={{
+                        left: `${r.x * 100}%`,
+                        top: `${r.y * 100}%`,
+                        width: `${r.w * 100}%`,
+                        height: `${r.h * 100}%`,
+                      }}
+                    />
+                  );
+                })()}
+              </div>
+              <Range
+                label={`Frame zoom ${crop.zoom.toFixed(1)}×`}
+                min={10}
+                max={40}
+                value={Math.round(crop.zoom * 10)}
+                onChange={(v) => updateCrop({ ...cropRef.current, zoom: v / 10 })}
+                onCommit={() => commitCrop()}
+              />
+              <p className="hint">
+                Only what is inside the frame becomes beads. Frame the
+                subject tight so it gets all {width}×{height} beads instead
+                of sharing them with background.
+              </p>
+            </figure>
+          )}
+
           <div className={showOriginal ? "compare" : "compare compare-single"}>
             {showOriginal && (
             <figure>
@@ -806,16 +1280,18 @@ export default function App() {
                 </button>
               </div>
               {grid ? (
-                <PixelGrid
-                  grid={grid}
-                  zoom={zoom}
-                  showGrid={showGrid}
-                  showCoords={showCoords}
-                  showCodes={showCodes}
-                  selected={selected}
-                  tool={tool}
-                  onCell={onCell}
-                />
+                <div ref={patternWrapRef}>
+                  <PixelGrid
+                    grid={grid}
+                    zoom={zoom}
+                    showGrid={showGrid}
+                    showCoords={showCoords}
+                    showCodes={showCodes}
+                    selected={selected}
+                    tool={tool}
+                    onCell={onCell}
+                  />
+                </div>
               ) : (
                 <div className="empty">Pattern appears here</div>
               )}
@@ -828,7 +1304,7 @@ export default function App() {
               disabled={!grid}
               onClick={() =>
                 grid &&
-                downloadPng(grid, { showGrid: true, showCoords: true, showCodes: true }, "pixelbead-pattern.png")
+                downloadPng(grid, { showGrid: true, showCoords: true, showCodes: true, legend: true }, "pixelbead-pattern.png")
               }
             >
               Download PNG (grid + codes)
@@ -908,8 +1384,8 @@ export default function App() {
                       </td>
                       <td>{beads}</td>
                       <td colSpan={2}>
-                        {formatMoney(price.price)}
-                        {!price.exact && (price.calculated ? " · calculated by area" : " · confirm in store")}
+                        {price.inStore ? "Price confirmed in store" : formatMoney(price.price)}
+                        {price.calculated ? " · calculated by area" : !price.inStore && !price.exact && ` · fits ${price.preset.label} frame`}
                       </td>
                     </tr>
                   </tfoot>
@@ -958,7 +1434,15 @@ export default function App() {
               Close ×
             </button>
           </div>
-          <div className="enlarge-scroll">
+          <div className="enlarge-body">
+          <div
+            className="enlarge-scroll pinchable"
+            ref={enlargeScrollRef}
+            onPointerDownCapture={enlargePointerDown}
+            onPointerMoveCapture={enlargePointerMove}
+            onPointerUpCapture={enlargePointerUp}
+            onPointerCancelCapture={enlargePointerUp}
+          >
             <PixelGrid
               grid={grid}
               zoom={bigZoom}
@@ -966,14 +1450,35 @@ export default function App() {
               showCoords={showCoords}
               showCodes={showCodes}
               selected={selected}
-              tool="view"
+              tool={tool}
               fitWidth={false}
-              onCell={(x, y, dragging) => {
-                // Enlarged view never paints, even if Paint was
-                // selected in the main view. Tap only selects a cell.
-                if (!dragging) setSelected({ x, y });
-              }}
+              onCell={onCell}
             />
+          </div>
+          {/* Same paint tools as the main view, inside the overlay:
+              big patterns are only readable enlarged, so painting,
+              erasing and undo all work in here. In Paint /
+              Erase a drag paints instead of scrolling — switch to
+              View to scroll around. */}
+          <div className="enlarge-tools">
+            <input
+              className="enlarge-search"
+              type="search"
+              placeholder="Find a MARD code, e.g. F13"
+              value={colorQuery}
+              onChange={(e) => setColorQuery(e.target.value)}
+            />
+            <PaintTools
+              paintCode={paintCode}
+              tool={tool}
+              setTool={setTool}
+              canUndo={history.length > 0}
+              undo={undo}
+              usage={usage}
+              filteredColors={filteredColors}
+              onPick={pickPaint}
+            />
+          </div>
           </div>
         </div>
       )}
@@ -985,62 +1490,159 @@ export default function App() {
           side-by-side layout, so the bar is mobile-only. */}
       {grid && (
         <div className="paintbar">
-          <div className="paintbar-top">
-            <span
-              className="paintbar-current"
-              style={{
-                background: MARD_COLORS.find((c) => c.code === paintCode)?.hex ?? "#fff",
-                color: contrastText(MARD_COLORS.find((c) => c.code === paintCode)?.hex ?? "#fff"),
-              }}
-            >
-              {paintCode}
-            </span>
-            <div className="seg paintbar-seg">
-              {(["view", "paint", "erase", "pick"] as const).map((t) => (
-                <button key={t} type="button" className={tool === t ? "on" : ""} onClick={() => setTool(t)}>
-                  {t === "view" ? "View" : t === "paint" ? "Paint" : t === "erase" ? "Erase" : "Pick"}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="paintbar-strip">
-            {usage.map((u) => (
-              <button
-                key={u.code}
-                type="button"
-                className={paintCode === u.code ? "swatch on" : "swatch"}
-                style={{ background: u.color?.hex, color: contrastText(u.color?.hex ?? "#fff") }}
-                onClick={() => {
-                  setPaintCode(u.code);
-                  setTool("paint");
-                }}
-                title={`${u.code} · ${u.n} beads`}
-              >
-                {u.code}
-              </button>
-            ))}
-            <span className="paintbar-div" />
-            {filteredColors
-              .filter((c) => !usage.some((u) => u.code === c.code))
-              .map((c) => (
-                <button
-                  key={c.code}
-                  type="button"
-                  className={paintCode === c.code ? "swatch on" : "swatch"}
-                  style={{ background: c.hex, color: contrastText(c.hex) }}
-                  onClick={() => {
-                    setPaintCode(c.code);
-                    setTool("paint");
-                  }}
-                  title={c.code}
-                >
-                  {c.code}
-                </button>
-              ))}
-          </div>
+          <PaintTools
+            paintCode={paintCode}
+            tool={tool}
+            setTool={setTool}
+            canUndo={history.length > 0}
+            undo={undo}
+            usage={usage}
+            filteredColors={filteredColors}
+            onPick={pickPaint}
+          />
         </div>
       )}
     </div>
+  );
+}
+
+
+// ---- Shared paint tools ----
+// The same View/Paint/Erase/Undo control and colour strip appear
+// in three places (side panel, mobile bottom bar, enlarged view).
+// They are defined once here so a fix lands everywhere at once.
+
+type UsageEntry = {
+  code: string;
+  n: number;
+  pct: number;
+  extra: number;
+  color: ReturnType<typeof getPrepared>;
+};
+
+function Swatch({
+  code,
+  hex,
+  active,
+  title,
+  onPick,
+}: {
+  code: string;
+  hex: string | undefined;
+  active: boolean;
+  title: string;
+  onPick: (code: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={active ? "swatch on" : "swatch"}
+      style={{ background: hex, color: contrastText(hex ?? "#fff") }}
+      onClick={() => onPick(code)}
+      title={title}
+    >
+      {code}
+    </button>
+  );
+}
+
+function swatchTitle(code: string): string {
+  return code === "H1" ? "H1 · transparent" : code;
+}
+
+function ToolSeg({
+  tool,
+  setTool,
+  canUndo,
+  undo,
+  className = "seg",
+}: {
+  tool: Tool;
+  setTool: (t: Tool) => void;
+  canUndo: boolean;
+  undo: () => void;
+  className?: string;
+}) {
+  return (
+    <div className={className}>
+      {(["view", "paint", "erase"] as const).map((t) => (
+        <button key={t} type="button" className={tool === t ? "on" : ""} onClick={() => setTool(t)}>
+          {t === "view" ? "View" : t === "paint" ? "Paint" : "Erase"}
+        </button>
+      ))}
+      <button type="button" disabled={!canUndo} onClick={undo}>
+        Undo
+      </button>
+    </div>
+  );
+}
+
+// Current colour chip + tool control + colour strip (colours in
+// the pattern first, then the rest). Used by the mobile bottom
+// bar and inside the enlarged view.
+function PaintTools({
+  paintCode,
+  tool,
+  setTool,
+  canUndo,
+  undo,
+  usage,
+  filteredColors,
+  onPick,
+}: {
+  paintCode: string;
+  tool: Tool;
+  setTool: (t: Tool) => void;
+  canUndo: boolean;
+  undo: () => void;
+  usage: UsageEntry[];
+  filteredColors: typeof MARD_COLORS;
+  onPick: (code: string) => void;
+}) {
+  const paintHex = getPrepared(paintCode)?.hex ?? "#fff";
+  return (
+    <>
+      <div className="paintbar-top">
+        <span
+          className="paintbar-current"
+          style={{ background: paintHex, color: contrastText(paintHex) }}
+        >
+          {paintCode}
+        </span>
+        <ToolSeg
+          tool={tool}
+          setTool={setTool}
+          canUndo={canUndo}
+          undo={undo}
+          className="seg paintbar-seg"
+        />
+      </div>
+      <div className="paintbar-strip">
+        {usage.map((u) => (
+          <Swatch
+            key={u.code}
+            code={u.code}
+            hex={u.color?.hex}
+            active={paintCode === u.code}
+            title={`${u.code} · ${u.n} beads`}
+            onPick={onPick}
+          />
+        ))}
+        <span className="paintbar-div" />
+        {filteredColors
+          .filter((c) => !usage.some((u) => u.code === c.code))
+          .map((c) => (
+            <Swatch
+              key={c.code}
+              code={c.code}
+              hex={c.hex}
+              active={paintCode === c.code}
+              title={swatchTitle(c.code)}
+              onPick={onPick}
+            />
+          ))}
+      </div>
+    </>
   );
 }
 

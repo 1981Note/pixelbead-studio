@@ -1,6 +1,5 @@
 import {
   ciede2000,
-  labDistance,
   nearestMard,
   PREPARED_MARD,
   rgbToLab,
@@ -17,6 +16,12 @@ export type ProcessOptions = {
   denoise: boolean;
   simplify: number;
   maxColors: number;
+  // Subject framing: the rectangle of the source photo to convert,
+  // as fractions of the image size (0-1). Null = centre cover-crop,
+  // the old behaviour. The frame's aspect always matches the grid,
+  // so a wide phone photo can be framed on the subject instead of
+  // wasting half the beads on background or cutting the subject.
+  crop?: { x: number; y: number; w: number; h: number } | null;
 };
 
 function clamp(n: number, min: number, max: number): number {
@@ -50,63 +55,6 @@ function medianFilter(src: ImageData): ImageData {
   return out;
 }
 
-function boxBlur(src: ImageData): ImageData {
-  const { width: w, height: h, data } = src;
-  const tmp = new Float32Array(w * h * 4);
-  const out = new ImageData(w, h);
-  const dst = out.data;
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const xm = Math.max(0, x - 1);
-      const xp = Math.min(w - 1, x + 1);
-      let r = 0,
-        g = 0,
-        b = 0,
-        a = 0,
-        n = 0;
-      for (let xx = xm; xx <= xp; xx++) {
-        const i = (y * w + xx) * 4;
-        r += data[i];
-        g += data[i + 1];
-        b += data[i + 2];
-        a += data[i + 3];
-        n++;
-      }
-      const o = (y * w + x) * 4;
-      tmp[o] = r / n;
-      tmp[o + 1] = g / n;
-      tmp[o + 2] = b / n;
-      tmp[o + 3] = a / n;
-    }
-  }
-
-  for (let y = 0; y < h; y++) {
-    const ym = Math.max(0, y - 1);
-    const yp = Math.min(h - 1, y + 1);
-    for (let x = 0; x < w; x++) {
-      let r = 0,
-        g = 0,
-        b = 0,
-        a = 0,
-        n = 0;
-      for (let yy = ym; yy <= yp; yy++) {
-        const i = (yy * w + x) * 4;
-        r += tmp[i];
-        g += tmp[i + 1];
-        b += tmp[i + 2];
-        a += tmp[i + 3];
-        n++;
-      }
-      const o = (y * w + x) * 4;
-      dst[o] = r / n;
-      dst[o + 1] = g / n;
-      dst[o + 2] = b / n;
-      dst[o + 3] = a / n;
-    }
-  }
-  return out;
-}
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   r /= 255;
@@ -151,10 +99,12 @@ function stylize(src: ImageData, simplify: number): ImageData {
   const t = clamp(simplify, 0, 100) / 100;
   const satBoost = 1 + 0.55 * t;
   const contrast = 1 + 0.45 * t;
-  // Gentler posterize than before: at low simplify (the new default
-  // ~20) we keep ~29 levels instead of ~15, so close shades like
-  // pale pink / beige / skin don't collapse into one colour.
-  const levels = Math.round(32 - t * 16);
+  // Posterize must stay negligible at the default Simplify 20:
+  // the old ~29 levels stepped a gradient sky into alternating
+  // bead blues (C3/C13/C3 bands) and split one flat petal colour
+  // into two codes. 128 levels at 0 down to 16 at 100 keeps the
+  // flattening for high Simplify without banding at the default.
+  const levels = Math.round(128 - t * 112);
   const step = 255 / Math.max(2, levels);
   const { data, width, height } = src;
   const out = new ImageData(width, height);
@@ -189,38 +139,31 @@ function stylize(src: ImageData, simplify: number): ImageData {
 // it from the original, and add the difference back — edges get
 // crisper without changing flat areas much. Amount 0.6 is a middle
 // ground: visible, but not crunchy / halo-y.
-function sharpen(src: ImageData, amount = 0.6): ImageData {
-  const blurred = boxBlur(src);
-  const out = new ImageData(src.width, src.height);
-  const s = src.data;
-  const b = blurred.data;
-  const d = out.data;
-  for (let i = 0; i < s.length; i += 4) {
-    d[i] = clamp(s[i] + amount * (s[i] - b[i]), 0, 255);
-    d[i + 1] = clamp(s[i + 1] + amount * (s[i + 1] - b[i + 1]), 0, 255);
-    d[i + 2] = clamp(s[i + 2] + amount * (s[i + 2] - b[i + 2]), 0, 255);
-    d[i + 3] = s[i + 3];
-  }
-  return out;
-}
 
 function drawImageCover(
   img: HTMLImageElement,
   tw: number,
   th: number,
+  crop?: { x: number; y: number; w: number; h: number } | null,
 ): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.width = tw;
   canvas.height = th;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("Canvas unsupported");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  if (crop) {
+    const iw = img.naturalWidth || img.width;
+    const ih = img.naturalHeight || img.height;
+    ctx.drawImage(img, crop.x * iw, crop.y * ih, crop.w * iw, crop.h * ih, 0, 0, tw, th);
+    return canvas;
+  }
   const scale = Math.max(tw / img.width, th / img.height);
   const dw = img.width * scale;
   const dh = img.height * scale;
   const dx = (tw - dw) / 2;
   const dy = (th - dh) / 2;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, dx, dy, dw, dh);
   return canvas;
 }
@@ -339,23 +282,21 @@ export function processImage(
 ): Grid {
   const workW = Math.max(options.width * 8, 160);
   const workH = Math.max(options.height * 8, 160);
-  const canvas = drawImageCover(img, workW, workH);
+  const canvas = drawImageCover(img, workW, workH, options.crop);
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("Canvas unsupported");
   let data = ctx.getImageData(0, 0, workW, workH);
 
-  // Denoise used to be median + box blur together — that second blur
-  // is a big part of the "myopia" look. Now denoise is median only
-  // (it removes speckles but keeps edges), and the blur is only used
-  // inside sharpen(), where it is subtracted back out.
+  // Denoise is a 3x3 median filter: it removes single-pixel noise
+  // and JPEG speckle while keeping edges, unlike a blur.
   if (options.denoise) {
     data = medianFilter(data);
   }
 
   data = stylize(data, options.simplify);
-  // Sharpen after stylizing, before sampling cells: edges get crisper
-  // so the pattern reads sharp instead of out of focus.
-  data = sharpen(data, 0.6);
+  // No sharpening step: it was tested and mostly manufactures
+  // speckle cells (halos at edges map to neighbour codes). A bead
+  // cell is already the sharpest unit there is.
   const samples = averageCells(data, options.width, options.height);
 
   const grid: Grid = samples.map((row) =>
@@ -373,6 +314,7 @@ export function processImage(
   // survive.
   return cleanIsolatedCells(cleanRareColors(reducePalette(grid, options.maxColors)));
 }
+
 
 // Pixel mode: drop one-off speckles. A flat pixel picture only has
 // a handful of real colours, but JPEG blur / anti-aliasing at cell
@@ -858,24 +800,6 @@ export function detectGridSize(img: HTMLImageElement): { cols: number; rows: num
   return { cols, rows, box };
 }
 
-export function clearNearColor(
-  grid: Grid,
-  target: RGB,
-  tolerance: number,
-): Grid {
-  const tLab = rgbToLab(target);
-  const maxD = (tolerance / 100) * 180;
-  const maxD2 = maxD * maxD;
-  return grid.map((row) =>
-    row.map((cell) => {
-      if (!cell) return null;
-      const color = PREPARED_MARD.find((c) => c.code === cell);
-      if (!color) return cell;
-      return labDistance(color.lab, tLab) <= maxD2 ? null : cell;
-    }),
-  );
-}
-
 export function cloneGrid(grid: Grid): Grid {
   return grid.map((row) => row.slice());
 }
@@ -899,19 +823,3 @@ export function filledCount(grid: Grid): number {
   return n;
 }
 
-export function sampleRgbFromImage(
-  img: HTMLImageElement,
-  nx: number,
-  ny: number,
-): RGB {
-  const canvas = document.createElement("canvas");
-  canvas.width = img.naturalWidth;
-  canvas.height = img.naturalHeight;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return { r: 255, g: 255, b: 255 };
-  ctx.drawImage(img, 0, 0);
-  const x = clamp(Math.floor(nx * canvas.width), 0, canvas.width - 1);
-  const y = clamp(Math.floor(ny * canvas.height), 0, canvas.height - 1);
-  const d = ctx.getImageData(x, y, 1, 1).data;
-  return { r: d[0], g: d[1], b: d[2] };
-}

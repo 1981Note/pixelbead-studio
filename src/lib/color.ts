@@ -1,4 +1,4 @@
-import { MARD_BY_CODE, MARD_COLORS, type MardColor } from "../data/mardColors";
+import { MARD_COLORS, type MardColor } from "../data/mardColors";
 
 export type RGB = { r: number; g: number; b: number };
 export type Lab = { L: number; a: number; b: number };
@@ -28,14 +28,6 @@ export function hexToRgb(hex: string): RGB {
   };
 }
 
-export function rgbToHex(r: number, g: number, b: number): string {
-  const to = (n: number) =>
-    Math.max(0, Math.min(255, Math.round(n)))
-      .toString(16)
-      .padStart(2, "0");
-  return `#${to(r)}${to(g)}${to(b)}`;
-}
-
 export function rgbToLab(rgb: RGB): Lab {
   const r = srgbToLinear(rgb.r);
   const g = srgbToLinear(rgb.g);
@@ -51,13 +43,6 @@ export function rgbToLab(rgb: RGB): Lab {
     a: 500 * (fx - fy),
     b: 200 * (fy - fz),
   };
-}
-
-export function labDistance(a: Lab, b: Lab): number {
-  const dL = a.L - b.L;
-  const da = a.a - b.a;
-  const db = a.b - b.b;
-  return dL * dL + da * da + db * db;
 }
 
 // CIEDE2000: much closer to how eyes actually see a colour gap
@@ -136,11 +121,26 @@ export const PREPARED_MARD: readonly PreparedColor[] = MARD_COLORS.map((c) => {
 
 const PREPARED_BY_CODE = new Map(PREPARED_MARD.map((c) => [c.code, c]));
 
+// Memoised by exact RGB: a 104×104 pattern asks for 10,816
+// matches, but flat areas repeat the same colours thousands of
+// times, so caching turns most of those into map lookups instead
+// of 221 CIEDE2000 comparisons each.
+const nearestCache = new Map<number, PreparedColor>();
+
 export function nearestMard(rgb: RGB): PreparedColor {
+  const key = (rgb.r << 16) | (rgb.g << 8) | rgb.b;
+  const cached = nearestCache.get(key);
+  if (cached) return cached;
   const lab = rgbToLab(rgb);
   let best = PREPARED_MARD[0];
   let bestD = Infinity;
   for (const color of PREPARED_MARD) {
+    // H1 is the transparent bead in the shop's stock. Auto-generated
+    // patterns must never contain it — a near-white cell mapped to
+    // H1 would bead up clear instead of white. Whites map to H2.
+    // H1 stays in the manual swatch picker for customers who want
+    // to paint with transparent on purpose.
+    if (color.code === "H1") continue;
     // CIEDE2000 instead of plain Lab distance: pinks, reds and
     // skin tones match much closer to what the eye actually sees.
     const d = ciede2000(lab, color.lab);
@@ -149,6 +149,8 @@ export function nearestMard(rgb: RGB): PreparedColor {
       best = color;
     }
   }
+  if (nearestCache.size > 8192) nearestCache.clear();
+  nearestCache.set(key, best);
   return best;
 }
 
@@ -156,13 +158,3 @@ export function getPrepared(code: string): PreparedColor | undefined {
   return PREPARED_BY_CODE.get(code);
 }
 
-export function getMard(code: string): MardColor | undefined {
-  return MARD_BY_CODE.get(code);
-}
-
-export function rgbDistanceSq(a: RGB, b: RGB): number {
-  const dr = a.r - b.r;
-  const dg = a.g - b.g;
-  const db = a.b - b.b;
-  return dr * dr + dg * dg + db * db;
-}
