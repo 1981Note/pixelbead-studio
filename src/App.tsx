@@ -314,6 +314,66 @@ export default function App() {
     if (cropPointersRef.current.size === 0) commitCrop();
   }
 
+  // Corner handles, like screenshot cropping: drag a corner to
+  // resize the frame. The aspect ratio stays locked to the grid
+  // (beads are square), so a corner drag is really a zoom anchored
+  // at the opposite corner. This is the desktop-friendly version
+  // of pinch — no slider hunting.
+  const cornerDragRef = useRef<{
+    corner: "tl" | "tr" | "bl" | "br";
+    anchorX: number;
+    anchorY: number;
+    pointerId: number;
+  } | null>(null);
+
+  function cornerPointerDown(
+    corner: "tl" | "tr" | "bl" | "br",
+    e: React.PointerEvent<HTMLDivElement>,
+  ) {
+    e.stopPropagation();
+    if (!image) return;
+    const r = cropRectFor(image, width, height, cropRef.current);
+    cornerDragRef.current = {
+      corner,
+      anchorX: corner === "tl" || corner === "bl" ? r.x + r.w : r.x,
+      anchorY: corner === "tl" || corner === "tr" ? r.y + r.h : r.y,
+      pointerId: e.pointerId,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+
+  function cornerPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const drag = cornerDragRef.current;
+    const wrap = cropWrapRef.current;
+    if (!drag || !wrap || !image || e.pointerId !== drag.pointerId) return;
+    const rect = wrap.getBoundingClientRect();
+    const px = (e.clientX - rect.left) / rect.width;
+    const py = (e.clientY - rect.top) / rect.height;
+    const iw = image.naturalWidth || image.width;
+    const ih = image.naturalHeight || image.height;
+    const baseW = Math.min(iw, (ih * width) / height) / iw;
+    const baseH = (Math.min(iw, (ih * width) / height) * height) / width / ih;
+    const wantW = Math.max(0.02, Math.abs(px - drag.anchorX));
+    const wantH = Math.max(0.02, Math.abs(py - drag.anchorY));
+    const zoom = Math.max(1, Math.min(4, Math.min(baseW / wantW, baseH / wantH)));
+    const fw = baseW / zoom;
+    const fh = baseH / zoom;
+    const dirX = drag.corner === "tr" || drag.corner === "br" ? 1 : -1;
+    const dirY = drag.corner === "bl" || drag.corner === "br" ? 1 : -1;
+    updateCrop({
+      cx: drag.anchorX + (dirX * fw) / 2,
+      cy: drag.anchorY + (dirY * fh) / 2,
+      zoom,
+    });
+  }
+
+  function cornerPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    if (cornerDragRef.current?.pointerId === e.pointerId) {
+      cornerDragRef.current = null;
+      commitCrop();
+    }
+  }
+
   function enlargePointerUp(e: React.PointerEvent<HTMLDivElement>) {
     const wasPinch = pinchRef.current !== null;
     pointersRef.current.delete(e.pointerId);
@@ -1199,7 +1259,7 @@ export default function App() {
           {mode === "photo" && image && loadedMode === "photo" && (
             <figure>
               <div className="figure-head">
-                <figcaption>Frame your subject — drag the frame, pinch or slide to zoom</figcaption>
+                <figcaption>Frame your subject — drag to move, drag a corner to resize</figcaption>
                 <button
                   type="button"
                   className="ghost enlarge-btn"
@@ -1231,7 +1291,18 @@ export default function App() {
                         width: `${r.w * 100}%`,
                         height: `${r.h * 100}%`,
                       }}
-                    />
+                    >
+                      {(["tl", "tr", "bl", "br"] as const).map((corner) => (
+                        <div
+                          key={corner}
+                          className={`crop-handle crop-handle-${corner}`}
+                          onPointerDown={(e) => cornerPointerDown(corner, e)}
+                          onPointerMove={cornerPointerMove}
+                          onPointerUp={cornerPointerUp}
+                          onPointerCancel={cornerPointerUp}
+                        />
+                      ))}
+                    </div>
                   );
                 })()}
               </div>
