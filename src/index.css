@@ -572,6 +572,10 @@ figcaption {
   max-height: none;
   overflow: visible;
   background: transparent;
+  /* Shrink-wrap the canvas so the auto margins above can actually
+     centre it — at width:100% the wrapper filled the overlay and
+     the pattern sat on the left. */
+  width: fit-content;
 }
 
 .enlarge-scroll .pixel-canvas {
