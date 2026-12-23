@@ -298,7 +298,7 @@ button:disabled {
 
 .swatch {
   padding: 6px 2px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -799,4 +799,44 @@ tfoot td {
   .brand {
     text-align: left;
   }
+}
+
+/* Background & cleanup: boxed group, separate from painting. */
+.cleanup-box {
+  border: 1.5px dashed #ff6b9d;
+  border-radius: 14px;
+  padding: 10px 12px 12px;
+  margin: 14px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.cleanup-box legend {
+  font-weight: 700;
+  font-size: 0.85rem;
+  padding: 0 6px;
+  color: #d14d7e;
+}
+.cleanup-box .hint {
+  margin: 0;
+}
+.enlarge-tools .cleanup-box {
+  margin: 10px 0 0;
+}
+.cleanup-select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.9rem;
+}
+.cleanup-select select {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1.5px solid #f3c6d8;
+  background: #fff;
+  font: inherit;
 }

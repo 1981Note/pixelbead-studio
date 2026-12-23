@@ -1,5 +1,5 @@
 import { jsPDF } from "jspdf";
-import { contrastText, getPrepared } from "./color";
+import { contrastText, getPrepared, hexToRgb } from "./color";
 import { beadsToCm, formatCm, formatMoney, nearestPreset } from "./pricing";
 import { countBeads, filledCount, type Grid } from "./process";
 
@@ -12,6 +12,14 @@ export type DrawOptions = {
   // plain preview picture.
   legend?: boolean;
 };
+
+// Set the PDF fill colour from a MARD code.
+function fillFromCode(pdf: jsPDF, code: string): string {
+  const hex = getPrepared(code)?.hex ?? "#cccccc";
+  const { r, g, b } = hexToRgb(hex);
+  pdf.setFillColor(r, g, b);
+  return hex;
+}
 
 function cellFontSize(cell: number, code: string): number {
   return Math.max(8, Math.min(16, cell * (code.length > 3 ? 0.34 : 0.4)));
@@ -185,19 +193,23 @@ export function downloadPng(grid: Grid, options: DrawOptions, filename: string) 
   }, "image/png");
 }
 
-export async function downloadPdf(grid: Grid, filename: string) {
+export async function downloadPdf(grid: Grid, filename: string, showPrice = true) {
   const rows = grid.length;
   const cols = grid[0]?.length ?? 0;
   const beads = filledCount(grid);
   const usage = [...countBeads(grid).entries()].sort((a, b) => b[1] - a[1]);
   const { preset, price, exact, inStore, calculated } = nearestPreset(cols, rows);
-  const priceNote = inStore
-    ? "price confirmed in store"
-    : calculated
-      ? `${formatMoney(price)} (calculated by area)`
-      : exact
-        ? formatMoney(price)
-        : `${formatMoney(price)} (fits ${preset.label} frame)`;
+  // Some customers do not want the price on their copy.
+  const priceNote = !showPrice
+    ? ""
+    : inStore
+      ? "price confirmed in store"
+      : calculated
+        ? `${formatMoney(price)} (calculated by area)`
+        : exact
+          ? formatMoney(price)
+          : `${formatMoney(price)} (fits ${preset.label} frame)`;
+  const priceSuffix = priceNote ? `  ·  ${priceNote}` : "";
 
   // One chart page, always. Small patterns get a normal A4 page.
   // Big patterns get a page sized to the pattern instead of being
@@ -249,7 +261,7 @@ export async function downloadPdf(grid: Grid, filename: string) {
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(9);
   pdf.text(
-    `${cols} × ${rows} beads  ·  ${formatCm(beadsToCm(cols))} × ${formatCm(beadsToCm(rows))}  ·  ${beads} beads placed  ·  ${priceNote}`,
+    `${cols} × ${rows} beads  ·  ${formatCm(beadsToCm(cols))} × ${formatCm(beadsToCm(rows))}  ·  ${beads} beads placed${priceSuffix}`,
     margin,
     18,
   );
@@ -271,11 +283,7 @@ export async function downloadPdf(grid: Grid, filename: string) {
       if (!code) continue; // empty stays white; lines drawn below
       const px = ox + x * cell;
       const py = oy + y * cell;
-      const hex = getPrepared(code)?.hex ?? "#cccccc";
-      const r = parseInt(hex.slice(1, 3), 16);
-      const g = parseInt(hex.slice(3, 5), 16);
-      const b = parseInt(hex.slice(5, 7), 16);
-      pdf.setFillColor(r, g, b);
+      const hex = fillFromCode(pdf, code);
       pdf.rect(px, py, cell, cell, "F");
       pdf.setTextColor(contrastText(hex) === "#ffffff" ? 255 : 17);
       pdf.setFont("helvetica", "bold");
@@ -307,19 +315,16 @@ export async function downloadPdf(grid: Grid, filename: string) {
     legendEntries.forEach(([code, n], i) => {
       const lx = ox - label + (i % perRow) * entryW;
       const ly = oy + gridH + label + 2 + Math.floor(i / perRow) * (entryH + 1.5);
-      const hex = getPrepared(code)?.hex ?? "#cccccc";
-      const r = parseInt(hex.slice(1, 3), 16);
-      const g = parseInt(hex.slice(3, 5), 16);
-      const b = parseInt(hex.slice(5, 7), 16);
-      pdf.setFillColor(r, g, b);
-      pdf.roundedRect(lx, ly, entryW - 2, entryH, 1.2, 1.2, "F");
+      const hex = fillFromCode(pdf, code);
+      pdf.setDrawColor(200);
+      pdf.setLineWidth(0.2);
+      pdf.roundedRect(lx, ly, entryW - 2, entryH, 1.2, 1.2, "FD");
       pdf.setTextColor(contrastText(hex) === "#ffffff" ? 255 : 17);
       pdf.text(`${code} (${n})`, lx + (entryW - 2) / 2, ly + entryH / 2 + 0.9, { align: "center" });
     });
   }
 
   pdf.addPage("a4", "portrait");
-  const listW = 210;
   const listH = 297;
   pdf.setTextColor(20);
   pdf.setFont("helvetica", "bold");
@@ -328,51 +333,69 @@ export async function downloadPdf(grid: Grid, filename: string) {
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(9);
   pdf.text(
-    `${usage.length} colors  ·  ${beads} beads  ·  extra 10% included  ·  ${priceNote}`,
+    `${usage.length} colors  ·  ${beads} beads  ·  extra 10% included${priceSuffix}`,
     margin,
     20,
   );
 
-  const colW = (listW - margin * 2) / 2;
-  const rowH = 7;
-  let y = 28;
-  let col = 0;
+  // Table columns: swatch, code, beads, share, buy (with spare).
+  const tableX = margin;
+  const tableW = 190;
+  const colCode = tableX + 12;
+  const colBeads = tableX + 70;
+  const colShare = tableX + 105;
+  const colBuy = tableX + 140;
+  const rowH = 8;
+  let y = 26;
+
+  const tableHeader = () => {
+    pdf.setFillColor(255, 107, 157);
+    pdf.rect(tableX, y - 5.5, tableW, 8, "F");
+    pdf.setTextColor(255);
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(9.5);
+    pdf.text("Colour", colCode, y);
+    pdf.text("Beads", colBeads, y, { align: "right" });
+    pdf.text("Share", colShare, y, { align: "right" });
+    pdf.text("Buy (+10%)", colBuy, y, { align: "right" });
+    pdf.setTextColor(20);
+    pdf.setFont("helvetica", "normal");
+    y += rowH;
+  };
+  tableHeader();
 
   usage.forEach(([code, n], i) => {
-    if (y > listH - 16) {
-      col += 1;
-      y = 28;
-      if (col > 1) {
-        pdf.addPage("a4", "portrait");
-        col = 0;
-        y = 20;
-      }
+    if (y > listH - 18) {
+      pdf.addPage("a4", "portrait");
+      y = 20;
+      tableHeader();
     }
-    const x = margin + col * colW;
-    const color = getPrepared(code);
-    const hex = color?.hex ?? "#ccc";
-    const r = parseInt(hex.slice(1, 3), 16);
-    const g = parseInt(hex.slice(3, 5), 16);
-    const b = parseInt(hex.slice(5, 7), 16);
-    pdf.setFillColor(r, g, b);
-    pdf.rect(x, y - 4, 6, 6, "F");
-    pdf.setTextColor(20);
-    pdf.setFontSize(9);
-    const extra = Math.ceil(n * 1.1);
-    pdf.text(
-      `${i + 1}.  ${code}   ${n} beads   ${((n / Math.max(1, beads)) * 100).toFixed(1)}%   → buy ${extra}`,
-      x + 8,
-      y,
-    );
+    if (i % 2 === 1) {
+      pdf.setFillColor(250, 243, 238);
+      pdf.rect(tableX, y - 5.5, tableW, rowH, "F");
+    }
+    fillFromCode(pdf, code);
+    pdf.setDrawColor(190);
+    pdf.setLineWidth(0.2);
+    pdf.roundedRect(tableX + 2, y - 4.5, 7, 6, 1, 1, "FD");
+    pdf.setFontSize(10);
+    pdf.setFont("helvetica", "bold");
+    pdf.text(code, colCode, y);
+    pdf.setFont("helvetica", "normal");
+    pdf.text(String(n), colBeads, y, { align: "right" });
+    pdf.text(`${((n / Math.max(1, beads)) * 100).toFixed(1)}%`, colShare, y, {
+      align: "right",
+    });
+    pdf.text(String(Math.ceil(n * 1.1)), colBuy, y, { align: "right" });
     y += rowH;
   });
 
+  pdf.setDrawColor(220);
+  pdf.setLineWidth(0.3);
+  pdf.line(tableX, y - 5.5, tableX + tableW, y - 5.5);
   pdf.setFont("helvetica", "bold");
-  pdf.text(
-    `Total: ${usage.length} colors · ${beads} beads · ${priceNote}`,
-    margin,
-    listH - 10,
-  );
+  pdf.setFontSize(10);
+  pdf.text(`Total: ${usage.length} colors · ${beads} beads${priceSuffix}`, margin, y + 4);
 
   pdf.save(filename);
 }

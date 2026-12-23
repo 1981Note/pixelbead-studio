@@ -127,6 +127,7 @@ export default function App() {
   const [showGrid, setShowGrid] = useState(true);
   const [showCoords, setShowCoords] = useState(true);
   const [showCodes, setShowCodes] = useState(true);
+  const [showPrice, setShowPrice] = useState(true);
   const [tool, setTool] = useState<Tool>("view");
   const [enlarged, setEnlarged] = useState(false);
   const [bigZoom, setBigZoom] = useState(2.4);
@@ -487,6 +488,7 @@ export default function App() {
           if (typeof s.showGrid === "boolean") setShowGrid(s.showGrid);
           if (typeof s.showCoords === "boolean") setShowCoords(s.showCoords);
           if (typeof s.showCodes === "boolean") setShowCodes(s.showCodes);
+          if (typeof s.showPrice === "boolean") setShowPrice(s.showPrice);
           if (typeof s.offsetX === "number") setOffsetX(s.offsetX);
           if (typeof s.offsetY === "number") setOffsetY(s.offsetY);
           if (typeof s.stretchX === "number") setStretchX(s.stretchX);
@@ -551,6 +553,7 @@ export default function App() {
         showGrid,
         showCoords,
         showCodes,
+        showPrice,
         offsetX,
         offsetY,
         stretchX,
@@ -576,7 +579,7 @@ export default function App() {
   }, [
     saveReady, baseGrid, edits, imageSrc, mode, loadedMode, lockRatio, denoise,
     simplify, maxColors, paintCode, showGrid, showCoords,
-    showCodes, offsetX, offsetY, stretchX, stretchY, crop,
+    showCodes, showPrice, offsetX, offsetY, stretchX, stretchY, crop,
   ]);
 
   function startOver() {
@@ -794,6 +797,68 @@ export default function App() {
     setEdits((prev) => ({ ...prev, [key]: value }));
   }
 
+  // Clear many cells as one undoable step.
+  function clearCells(keys: string[]) {
+    if (keys.length === 0) return;
+    setHistory((h) => [...h.slice(-49), edits]);
+    setEdits((prev) => {
+      const next = { ...prev };
+      for (const k of keys) next[k] = null;
+      return next;
+    });
+    setSelected(null);
+  }
+
+  // Remove the background: flood-fill from the border through the
+  // most common border colour, like Pixel mode does automatically.
+  // A white H2 background then stops counting as beads.
+  function eraseBackground() {
+    if (!grid) return;
+    const rows = grid.length;
+    const cols = grid[0]?.length ?? 0;
+    const borderCounts = new Map<string, number>();
+    const countBorder = (code: string | null) => {
+      if (code) borderCounts.set(code, (borderCounts.get(code) ?? 0) + 1);
+    };
+    for (let x = 0; x < cols; x++) {
+      countBorder(grid[0][x]);
+      countBorder(grid[rows - 1][x]);
+    }
+    for (let y = 0; y < rows; y++) {
+      countBorder(grid[y][0]);
+      countBorder(grid[y][cols - 1]);
+    }
+    const bg = [...borderCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (!bg) return;
+    const seen = new Set<string>();
+    const stack: [number, number][] = [];
+    for (let x = 0; x < cols; x++) stack.push([x, 0], [x, rows - 1]);
+    for (let y = 0; y < rows; y++) stack.push([0, y], [cols - 1, y]);
+    while (stack.length > 0) {
+      const [x, y] = stack.pop()!;
+      const key = `${x},${y}`;
+      if (seen.has(key) || grid[y][x] !== bg) continue;
+      seen.add(key);
+      if (x > 0) stack.push([x - 1, y]);
+      if (x < cols - 1) stack.push([x + 1, y]);
+      if (y > 0) stack.push([x, y - 1]);
+      if (y < rows - 1) stack.push([x, y + 1]);
+    }
+    clearCells([...seen]);
+  }
+
+  // Clear every cell of one colour, wherever it is.
+  function clearColour(codeToClear: string) {
+    if (!grid) return;
+    const keys: string[] = [];
+    grid.forEach((row, y) =>
+      row.forEach((code, x) => {
+        if (code === codeToClear) keys.push(`${x},${y}`);
+      }),
+    );
+    clearCells(keys);
+  }
+
   function undo() {
     if (!history.length) return;
     const last = history[history.length - 1];
@@ -855,11 +920,12 @@ export default function App() {
     const lines = usage.map(
       (u) => `${u.code}\t${u.n}\t${u.pct.toFixed(1)}%\tbuy ${u.extra}`,
     );
-    lines.push(
-      `TOTAL\t${usage.length} colors\t${beads} beads\t${price.inStore ? "price confirmed in store" : formatMoney(price.price)}${price.calculated ? " (calculated by area)" : !price.inStore && !price.exact ? ` (fits ${price.preset.label} frame)` : ""}`,
-    );
+    const priceText = !showPrice
+      ? ""
+      : `\t${price.inStore ? "price confirmed in store" : formatMoney(price.price)}${price.calculated ? " (calculated by area)" : !price.inStore && !price.exact ? ` (fits ${price.preset.label} frame)` : ""}`;
+    lines.push(`TOTAL\t${usage.length} colors\t${beads} beads${priceText}`);
     return lines.join("\n");
-  }, [usage, beads, grid, price]);
+  }, [usage, beads, grid, price, showPrice]);
 
   return (
     <div className="app">
@@ -1184,16 +1250,18 @@ export default function App() {
               />
             ))}
           </div>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => {
+          <CleanupBox
+            paintCode={paintCode}
+            usage={usage}
+            canClearSelected={!!selected}
+            onClearSelected={() => {
               if (!selected) return;
               applyEdit(`${selected.x},${selected.y}`, null, false);
             }}
-          >
-            Clear selected cell
-          </button>
+            onEraseBackground={eraseBackground}
+            onClearColour={clearColour}
+            showHint
+          />
 
           <h2>View</h2>
           <label className="switch">
@@ -1394,11 +1462,18 @@ export default function App() {
             <button
               type="button"
               disabled={!grid}
-              onClick={() => grid && void downloadPdf(grid, "pixelbead-chart.pdf")}
+              onClick={() => grid && void downloadPdf(grid, "pixelbead-chart.pdf", showPrice)}
             >
               Download PDF chart
             </button>
-
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={showPrice}
+                onChange={(e) => setShowPrice(e.target.checked)}
+              />
+              Price in PDF
+            </label>
           </div>
 
           <section className="list">
@@ -1548,6 +1623,15 @@ export default function App() {
               usage={usage}
               filteredColors={filteredColors}
               onPick={pickPaint}
+              cleanup={{
+                canClearSelected: !!selected,
+                onClearSelected: () => {
+                  if (!selected) return;
+                  applyEdit(`${selected.x},${selected.y}`, null, false);
+                },
+                onEraseBackground: eraseBackground,
+                onClearColour: clearColour,
+              }}
             />
           </div>
           </div>
@@ -1660,6 +1744,7 @@ function PaintTools({
   usage,
   filteredColors,
   onPick,
+  cleanup,
 }: {
   paintCode: string;
   tool: Tool;
@@ -1669,6 +1754,15 @@ function PaintTools({
   usage: UsageEntry[];
   filteredColors: typeof MARD_COLORS;
   onPick: (code: string) => void;
+  // Background/cleanup actions, shown boxed under the colour
+  // strip. Only the enlarged view passes this — the mobile bottom
+  // bar has no room for it.
+  cleanup?: {
+    canClearSelected: boolean;
+    onClearSelected: () => void;
+    onEraseBackground: () => void;
+    onClearColour: (code: string) => void;
+  };
 }) {
   const paintHex = getPrepared(paintCode)?.hex ?? "#fff";
   return (
@@ -1713,7 +1807,76 @@ function PaintTools({
             />
           ))}
       </div>
+      {cleanup && <CleanupBox paintCode={paintCode} usage={usage} {...cleanup} />}
     </>
+  );
+}
+
+// The three background/cleanup actions, boxed and labelled so
+// they read as "change the background", separate from painting.
+// Used in the side panel and inside the enlarged view.
+function CleanupBox({
+  paintCode,
+  usage,
+  canClearSelected,
+  onClearSelected,
+  onEraseBackground,
+  onClearColour,
+  showHint = false,
+}: {
+  paintCode: string;
+  usage: UsageEntry[];
+  canClearSelected: boolean;
+  onClearSelected: () => void;
+  onEraseBackground: () => void;
+  onClearColour: (code: string) => void;
+  showHint?: boolean;
+}) {
+  // Which colour "Clear all" removes. Starts on the paint colour,
+  // but the select lists every colour in the pattern with its
+  // count, so a background colour is easy to find and pick.
+  const [clearCode, setClearCode] = useState(paintCode);
+  const effectiveCode = usage.some((u) => u.code === clearCode)
+    ? clearCode
+    : (usage[0]?.code ?? paintCode);
+  return (
+    <fieldset className="cleanup-box">
+      <legend>Background &amp; cleanup</legend>
+      <button type="button" className="ghost" disabled={!canClearSelected} onClick={onClearSelected}>
+        Clear selected cell
+      </button>
+      <button type="button" className="ghost" onClick={onEraseBackground}>
+        Erase background
+      </button>
+      <label className="cleanup-select">
+        Colour to clear
+        <select
+          value={effectiveCode}
+          onChange={(e) => setClearCode(e.target.value)}
+          disabled={usage.length === 0}
+        >
+          {usage.map((u) => (
+            <option key={u.code} value={u.code}>
+              {u.code} · {u.n} beads
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        type="button"
+        className="ghost"
+        disabled={usage.length === 0}
+        onClick={() => onClearColour(effectiveCode)}
+      >
+        Clear all {effectiveCode} cells
+      </button>
+      {showHint && (
+        <p className="hint">
+          Erase background removes the border colour (like a white H2
+          background) so it stops counting as beads. Undo brings it back.
+        </p>
+      )}
+    </fieldset>
   );
 }
 
