@@ -199,158 +199,128 @@ export async function downloadPdf(grid: Grid, filename: string) {
         ? formatMoney(price)
         : `${formatMoney(price)} (fits ${preset.label} frame)`;
 
-  const pdf = new jsPDF({ orientation: cols > rows ? "landscape" : "portrait", unit: "mm", format: "a4" });
-  const pageW = pdf.internal.pageSize.getWidth();
-  const pageH = pdf.internal.pageSize.getHeight();
+  // One chart page, always. Small patterns get a normal A4 page.
+  // Big patterns get a page sized to the pattern instead of being
+  // tiled across many A4 pages (104x104 was 13 pages): the cell
+  // stays 7mm and the codes stay vector-crisp, so on a phone you
+  // pinch-zoom into the one page like a picture, and a printer
+  // can scale it to fit or tile it itself.
   const margin = 10;
   const top = 22;
-  const availW = pageW - margin * 2;
-  const availH = pageH - top - 10;
   const label = 6;
-
-  // Tile the chart across pages when one page would shrink the
-  // cells below ~6.5mm: a customer reported the codes were
-  // unreadable on a phone when a tall pattern was squeezed onto
-  // a single page. Tiles overlap by one row/column so the pieces
-  // can be lined up, and coordinates stay global.
-  const MIN_CELL = 6.5;
-  const maxCols = Math.max(10, Math.floor((availW - label * 2) / MIN_CELL));
-  const maxRows = Math.max(10, Math.floor((availH - label * 2) / MIN_CELL));
-  const tileStarts = (total: number, max: number) => {
-    if (total <= max) return [0];
-    const starts = [0];
-    while (starts[starts.length - 1] + max < total) {
-      starts.push(starts[starts.length - 1] + max - 1);
-    }
-    return starts;
-  };
-  const colStarts = tileStarts(cols, maxCols);
-  const rowStarts = tileStarts(rows, maxRows);
-  const tileCount = colStarts.length * rowStarts.length;
+  const landscape = cols > rows;
+  const a4W = landscape ? 297 : 210;
+  const a4H = landscape ? 210 : 297;
+  const a4Cell = Math.min(
+    (a4W - margin * 2 - label * 2) / cols,
+    (a4H - top - 10 - label * 2) / rows,
+  );
+  const cell = a4Cell >= 5 ? Math.min(14, a4Cell) : 7;
+  const gridW = cols * cell;
+  const gridH = rows * cell;
 
   // Legend strip under the chart, CODE (count) blocks sorted by
-  // code, like printed bead patterns. Single-page charts only —
-  // tiled charts rely on the shopping-list page. Skipped when it
-  // would shrink the cells too far or there are too many colours.
+  // code, like printed bead patterns. Skipped when there are too
+  // many colours to fit it sensibly — the shopping-list page
+  // still lists every colour.
   const legendEntries = [...usage].sort((a, b) =>
     a[0].localeCompare(b[0], undefined, { numeric: true }),
   );
   const entryW = 30;
   const entryH = 6.5;
-  const perRow = Math.max(1, Math.floor(availW / entryW));
+  const perRow = Math.max(1, Math.floor((gridW + label * 2) / entryW));
   const legendRows = Math.ceil(legendEntries.length / perRow);
-  let legendH =
-    tileCount === 1 && legendRows <= 8 ? legendRows * (entryH + 1.5) + 4 : 0;
-  if (
-    legendH > 0 &&
-    Math.min((availW - label * 2) / cols, (availH - label * 2 - legendH) / rows) < 6
-  ) {
-    legendH = 0;
+  const legendH = legendRows <= 8 ? legendRows * (entryH + 1.5) + 4 : 0;
+
+  const pageW = Math.max(a4W, gridW + label * 2 + margin * 2);
+  const pageH = Math.max(a4H, top + label * 2 + gridH + legendH + 10);
+  const pdf = new jsPDF({
+    orientation: pageW > pageH ? "landscape" : "portrait",
+    unit: "mm",
+    format: [pageW, pageH],
+  });
+  const ox = margin + label + (pageW - margin * 2 - label * 2 - gridW) / 2;
+  const oy = top + label;
+
+  pdf.setTextColor(20);
+  pdf.setFont("helvetica", "bold");
+  pdf.setFontSize(14);
+  pdf.text("PixelBead Studio  ·  YOLO Halifax", margin, 12);
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(9);
+  pdf.text(
+    `${cols} × ${rows} beads  ·  ${formatCm(beadsToCm(cols))} × ${formatCm(beadsToCm(rows))}  ·  ${beads} beads placed  ·  ${priceNote}`,
+    margin,
+    18,
+  );
+
+  pdf.setFontSize(6);
+  pdf.setTextColor(80);
+  for (let x = 0; x < cols; x++) {
+    pdf.text(String(x + 1), ox + x * cell + cell / 2, oy - 1.6, { align: "center" });
+    pdf.text(String(x + 1), ox + x * cell + cell / 2, oy + gridH + 4, { align: "center" });
+  }
+  for (let y = 0; y < rows; y++) {
+    pdf.text(String(y + 1), ox - 1.6, oy + y * cell + cell / 2 + 1, { align: "right" });
+    pdf.text(String(y + 1), ox + gridW + 1.6, oy + y * cell + cell / 2 + 1, { align: "left" });
   }
 
-  let tileIndex = 0;
-  for (const rowStart of rowStarts) {
-    for (const colStart of colStarts) {
-      tileIndex += 1;
-      if (tileIndex > 1) pdf.addPage();
-      const tileCols = Math.min(maxCols, cols - colStart);
-      const tileRows = Math.min(maxRows, rows - rowStart);
-      const cell = Math.min(
-        14,
-        (availW - label * 2) / tileCols,
-        (availH - label * 2 - legendH) / tileRows,
-      );
-      const gridW = tileCols * cell;
-      const gridH = tileRows * cell;
-      const ox = margin + label + (availW - label * 2 - gridW) / 2;
-      const oy = top + label;
-
-      pdf.setTextColor(20);
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const code = grid[y][x];
+      if (!code) continue; // empty stays white; lines drawn below
+      const px = ox + x * cell;
+      const py = oy + y * cell;
+      const hex = getPrepared(code)?.hex ?? "#cccccc";
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      pdf.setFillColor(r, g, b);
+      pdf.rect(px, py, cell, cell, "F");
+      pdf.setTextColor(contrastText(hex) === "#ffffff" ? 255 : 17);
       pdf.setFont("helvetica", "bold");
-      pdf.setFontSize(14);
-      pdf.text("PixelBead Studio  ·  YOLO Halifax", margin, 12);
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(9);
-      pdf.text(
-        tileCount === 1
-          ? `${cols} × ${rows} beads  ·  ${formatCm(beadsToCm(cols))} × ${formatCm(beadsToCm(rows))}  ·  ${beads} beads placed  ·  ${priceNote}`
-          : `${cols} × ${rows} beads  ·  columns ${colStart + 1}–${colStart + tileCols}, rows ${rowStart + 1}–${rowStart + tileRows}  ·  page ${tileIndex} of ${tileCount}`,
-        margin,
-        18,
-      );
-
-      pdf.setFontSize(6);
-      pdf.setTextColor(80);
-      for (let x = 0; x < tileCols; x++) {
-        pdf.text(String(colStart + x + 1), ox + x * cell + cell / 2, oy - 1.6, { align: "center" });
-        pdf.text(String(colStart + x + 1), ox + x * cell + cell / 2, oy + gridH + 4, { align: "center" });
-      }
-      for (let y = 0; y < tileRows; y++) {
-        pdf.text(String(rowStart + y + 1), ox - 1.6, oy + y * cell + cell / 2 + 1, { align: "right" });
-        pdf.text(String(rowStart + y + 1), ox + gridW + 1.6, oy + y * cell + cell / 2 + 1, { align: "left" });
-      }
-
-      for (let y = 0; y < tileRows; y++) {
-        for (let x = 0; x < tileCols; x++) {
-          const code = grid[rowStart + y][colStart + x];
-          if (!code) continue; // empty stays white; lines drawn below
-          const px = ox + x * cell;
-          const py = oy + y * cell;
-          const hex = getPrepared(code)?.hex ?? "#cccccc";
-          const r = parseInt(hex.slice(1, 3), 16);
-          const g = parseInt(hex.slice(3, 5), 16);
-          const b = parseInt(hex.slice(5, 7), 16);
-          pdf.setFillColor(r, g, b);
-          pdf.rect(px, py, cell, cell, "F");
-          pdf.setTextColor(contrastText(hex) === "#ffffff" ? 255 : 17);
-          pdf.setFont("helvetica", "bold");
-          // Font size is in points, cell is in mm: 1pt = 0.353mm,
-          // so a code filling ~40% of the cell height needs
-          // cell * 0.4 / 0.353 ≈ cell * 1.15 points. The old
-          // cell * 0.4 treated mm as points and printed the codes
-          // at a third of the intended size.
-          const fs = Math.max(4, Math.min(9, cell * 1.15));
-          pdf.setFontSize(fs);
-          pdf.text(code, px + cell / 2, py + cell / 2 + fs * 0.12, { align: "center" });
-        }
-      }
-
-      // Minor lines light grey, orange major lines every 5 cells
-      // (global coordinates, so tiles line up with the full chart).
-      pdf.setDrawColor(220);
-      pdf.setLineWidth(0.1);
-      for (let x = 0; x <= tileCols; x++) pdf.line(ox + x * cell, oy, ox + x * cell, oy + gridH);
-      for (let y = 0; y <= tileRows; y++) pdf.line(ox, oy + y * cell, ox + gridW, oy + y * cell);
-      pdf.setDrawColor(245, 158, 11);
-      pdf.setLineWidth(0.35);
-      for (let x = 0; x <= tileCols; x++) {
-        if ((colStart + x) % 5 === 0) pdf.line(ox + x * cell, oy, ox + x * cell, oy + gridH);
-      }
-      for (let y = 0; y <= tileRows; y++) {
-        if ((rowStart + y) % 5 === 0) pdf.line(ox, oy + y * cell, ox + gridW, oy + y * cell);
-      }
-      pdf.rect(ox, oy, gridW, gridH, "S");
-
-      if (legendH > 0) {
-        pdf.setFont("helvetica", "bold");
-        pdf.setFontSize(7.5);
-        legendEntries.forEach(([code, n], i) => {
-          const lx = margin + (i % perRow) * entryW;
-          const ly = oy + gridH + label + 2 + Math.floor(i / perRow) * (entryH + 1.5);
-          const hex = getPrepared(code)?.hex ?? "#cccccc";
-          const r = parseInt(hex.slice(1, 3), 16);
-          const g = parseInt(hex.slice(3, 5), 16);
-          const b = parseInt(hex.slice(5, 7), 16);
-          pdf.setFillColor(r, g, b);
-          pdf.roundedRect(lx, ly, entryW - 2, entryH, 1.2, 1.2, "F");
-          pdf.setTextColor(contrastText(hex) === "#ffffff" ? 255 : 17);
-          pdf.text(`${code} (${n})`, lx + (entryW - 2) / 2, ly + entryH / 2 + 0.9, { align: "center" });
-        });
-      }
+      // Font size is in points, cell is in mm: 1pt = 0.353mm, so
+      // a code filling ~40% of the cell height needs
+      // cell * 0.4 / 0.353 ≈ cell * 1.15 points. The old
+      // cell * 0.4 treated mm as points and printed the codes at
+      // a third of the intended size — the customer complaint.
+      const fs = Math.max(4, Math.min(9, cell * 1.15));
+      pdf.setFontSize(fs);
+      pdf.text(code, px + cell / 2, py + cell / 2 + fs * 0.12, { align: "center" });
     }
   }
 
-  pdf.addPage();
+  // Minor lines light grey, orange major lines every 5 cells.
+  pdf.setDrawColor(220);
+  pdf.setLineWidth(0.1);
+  for (let x = 0; x <= cols; x++) pdf.line(ox + x * cell, oy, ox + x * cell, oy + gridH);
+  for (let y = 0; y <= rows; y++) pdf.line(ox, oy + y * cell, ox + gridW, oy + y * cell);
+  pdf.setDrawColor(245, 158, 11);
+  pdf.setLineWidth(0.35);
+  for (let x = 0; x <= cols; x += 5) pdf.line(ox + x * cell, oy, ox + x * cell, oy + gridH);
+  for (let y = 0; y <= rows; y += 5) pdf.line(ox, oy + y * cell, ox + gridW, oy + y * cell);
+  pdf.rect(ox, oy, gridW, gridH, "S");
+
+  if (legendH > 0) {
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(7.5);
+    legendEntries.forEach(([code, n], i) => {
+      const lx = ox - label + (i % perRow) * entryW;
+      const ly = oy + gridH + label + 2 + Math.floor(i / perRow) * (entryH + 1.5);
+      const hex = getPrepared(code)?.hex ?? "#cccccc";
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      pdf.setFillColor(r, g, b);
+      pdf.roundedRect(lx, ly, entryW - 2, entryH, 1.2, 1.2, "F");
+      pdf.setTextColor(contrastText(hex) === "#ffffff" ? 255 : 17);
+      pdf.text(`${code} (${n})`, lx + (entryW - 2) / 2, ly + entryH / 2 + 0.9, { align: "center" });
+    });
+  }
+
+  pdf.addPage("a4", "portrait");
+  const listW = 210;
+  const listH = 297;
   pdf.setTextColor(20);
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(14);
@@ -363,17 +333,17 @@ export async function downloadPdf(grid: Grid, filename: string) {
     20,
   );
 
-  const colW = (pageW - margin * 2) / 2;
+  const colW = (listW - margin * 2) / 2;
   const rowH = 7;
   let y = 28;
   let col = 0;
 
   usage.forEach(([code, n], i) => {
-    if (y > pageH - 16) {
+    if (y > listH - 16) {
       col += 1;
       y = 28;
       if (col > 1) {
-        pdf.addPage();
+        pdf.addPage("a4", "portrait");
         col = 0;
         y = 20;
       }
@@ -401,7 +371,7 @@ export async function downloadPdf(grid: Grid, filename: string) {
   pdf.text(
     `Total: ${usage.length} colors · ${beads} beads · ${priceNote}`,
     margin,
-    pageH - 10,
+    listH - 10,
   );
 
   pdf.save(filename);
