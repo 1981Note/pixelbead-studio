@@ -812,11 +812,12 @@ tfoot td {
   gap: 8px;
   min-width: 0;
 }
-.cleanup-box legend {
+.cleanup-box summary {
   font-weight: 700;
-  font-size: 0.85rem;
-  padding: 0 6px;
+  font-size: 0.9rem;
   color: #d14d7e;
+  cursor: pointer;
+  padding: 2px 0;
 }
 .cleanup-box .hint {
   margin: 0;

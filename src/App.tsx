@@ -1260,6 +1260,7 @@ export default function App() {
             }}
             onEraseBackground={eraseBackground}
             onClearColour={clearColour}
+            defaultOpen
             showHint
           />
 
@@ -1822,6 +1823,7 @@ function CleanupBox({
   onClearSelected,
   onEraseBackground,
   onClearColour,
+  defaultOpen = false,
   showHint = false,
 }: {
   paintCode: string;
@@ -1830,6 +1832,10 @@ function CleanupBox({
   onClearSelected: () => void;
   onEraseBackground: () => void;
   onClearColour: (code: string) => void;
+  // Collapsed by default in the enlarged view: on a phone the open
+  // box eats half the screen and squeezes the pattern. Tap the
+  // title to open it. The side panel starts open.
+  defaultOpen?: boolean;
   showHint?: boolean;
 }) {
   // Which colour "Clear all" removes. Starts on the paint colour,
@@ -1840,8 +1846,8 @@ function CleanupBox({
     ? clearCode
     : (usage[0]?.code ?? paintCode);
   return (
-    <fieldset className="cleanup-box">
-      <legend>Background &amp; cleanup</legend>
+    <details className="cleanup-box" open={defaultOpen}>
+      <summary>Background &amp; cleanup</summary>
       <button type="button" className="ghost" disabled={!canClearSelected} onClick={onClearSelected}>
         Clear selected cell
       </button>
@@ -1876,7 +1882,7 @@ function CleanupBox({
           background) so it stops counting as beads. Undo brings it back.
         </p>
       )}
-    </fieldset>
+    </details>
   );
 }
 
